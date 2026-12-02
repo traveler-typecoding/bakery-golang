@@ -1,28 +1,88 @@
 package main
 
 import (
-	"fmt"
-	"log"
+	"context"
+	"errors"
+	"log/slog"
 	"net/http"
 	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/gin-gonic/gin"
+
+	"bakery-golang/internal/auth"
+	"bakery-golang/internal/config"
+	"bakery-golang/internal/database"
+	"bakery-golang/internal/server"
 )
 
 func main() {
-	port := os.Getenv("APP_PORT")
-	if port == "" {
-		port = "8080"
+	if err := run(); err != nil {
+		slog.Error("backend stopped", "err", err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	if cfg.Env == config.EnvProduction {
+		gin.SetMode(gin.ReleaseMode)
 	}
 
-	http.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		fmt.Fprintln(w, `{"status":"ok"}`)
-	})
+	// Stop on Ctrl+C or `docker stop` (SIGTERM).
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 
-	http.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprintln(w, "Go backend is running")
-	})
+	db, err := database.Connect(ctx, cfg.DatabaseURL)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
 
-	addr := ":" + port
-	log.Printf("backend listening on %s", addr)
-	log.Fatal(http.ListenAndServe(addr, nil))
+	tokens := auth.NewTokenManager(cfg.JWTSecret, cfg.AccessTokenTTL)
+	authService := auth.NewService(auth.NewRepository(db), tokens, cfg.RefreshTokenTTL)
+
+	router, err := server.NewRouter(server.Deps{
+		Config: cfg,
+		DB:     db,
+		Auth:   authService,
+		Tokens: tokens,
+	})
+	if err != nil {
+		return err
+	}
+
+	srv := &http.Server{
+		Addr:              ":" + cfg.Port,
+		Handler:           router,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
+
+	serveErr := make(chan error, 1)
+	go func() {
+		slog.Info("backend listening", "addr", srv.Addr, "env", cfg.Env)
+		serveErr <- srv.ListenAndServe()
+	}()
+
+	select {
+	case err := <-serveErr:
+		if errors.Is(err, http.ErrServerClosed) {
+			return nil
+		}
+		return err
+	case <-ctx.Done():
+	}
+
+	slog.Info("shutting down")
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return srv.Shutdown(shutdownCtx)
 }

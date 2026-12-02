@@ -1,0 +1,345 @@
+{
+  "info": {
+    "_postman_id": "6f1d3c2a-8b4e-4c1f-9a7d-2e5b8c0f4a11",
+    "name": "Bakery API",
+    "description": "API of bakery-golang.\n\n**Setup**\n1. Import this collection and `bakery-local.postman_environment.json`, then select the **Bakery Local** environment.\n2. In the environment, set the *current value* of `password` to the password you gave `go run ./cmd/seed`.\n3. Run **Auth → Login**. It saves the access token in `accessToken`; every other request sends it as `Authorization: Bearer {{accessToken}}` (collection-level auth).\n\n**Refresh cookie**\nLogin also sets the `refresh_token` HttpOnly cookie (path `/api/v1/auth`, 7 days). Postman keeps it in its cookie jar and sends it to Refresh and Logout by itself. See it under **Cookies** (below the Send button). Delete it there to simulate a logged-out browser.\n\n**Access token**\nValid 15 minutes. When Me returns 401, run **Refresh** to get a new one. After Logout, Refresh stops working at once, but an access token that was already issued keeps working until it expires.\n\n**Via nginx**\nTo test through the frontend's nginx instead of calling the backend directly, set `baseUrl` to `http://localhost:4200`. The paths are the same.\n\n**Collection Runner**\nThe requests are ordered so the whole collection can run top to bottom: the negative cases at the end expect the logout to have happened.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "bearer",
+    "bearer": [
+      { "key": "token", "value": "{{accessToken}}", "type": "string" }
+    ]
+  },
+  "item": [
+    {
+      "name": "Health",
+      "request": {
+        "auth": { "type": "noauth" },
+        "method": "GET",
+        "url": {
+          "raw": "{{baseUrl}}/health",
+          "host": ["{{baseUrl}}"],
+          "path": ["health"]
+        },
+        "description": "Liveness check; also pings PostgreSQL. 200 `{\"status\":\"ok\"}`, or 503 when the database is unreachable.\n\nNot proxied by nginx, so it only works with `baseUrl` = `http://localhost:8080`."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('status is 200', () => pm.response.to.have.status(200));",
+              "pm.test('database is reachable', () => pm.expect(pm.response.json().status).to.eql('ok'));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Auth",
+      "item": [
+        {
+          "name": "Login",
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"username\": \"{{username}}\",\n  \"password\": \"{{password}}\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/auth/login",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "auth", "login"]
+            },
+            "description": "Checks the password and starts a session.\n\n- **200**: `access_token` (JWT, 15 min), `token_type`, `expires_in` (seconds) and `user`. Sets the `refresh_token` HttpOnly cookie.\n- **400**: username or password missing.\n- **401**: wrong username or password, or the user/employee is deactivated (same answer for all three).\n\nThe test script saves `access_token` to the `accessToken` environment variable."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () => pm.response.to.have.status(200));",
+                  "",
+                  "if (pm.response.code === 200) {",
+                  "  const body = pm.response.json();",
+                  "  pm.environment.set('accessToken', body.access_token);",
+                  "",
+                  "  pm.test('returns a Bearer access token', () => {",
+                  "    pm.expect(body.token_type).to.eql('Bearer');",
+                  "    pm.expect(body.access_token).to.be.a('string').and.not.empty;",
+                  "    pm.expect(body.expires_in).to.be.above(0);",
+                  "  });",
+                  "  pm.test('returns the user', () => {",
+                  "    pm.expect(body.user.username).to.eql(pm.environment.get('username'));",
+                  "    pm.expect(body.user.roles).to.be.an('array');",
+                  "  });",
+                  "  pm.test('sets the refresh_token cookie', () => {",
+                  "    pm.expect(pm.cookies.has('refresh_token')).to.be.true;",
+                  "  });",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Me",
+          "request": {
+            "method": "GET",
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/auth/me",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "auth", "me"]
+            },
+            "description": "Current user, re-read from the database: `id`, `username`, `full_name`, `roles`.\n\nAuth: `Authorization: Bearer {{accessToken}}` (inherited from the collection).\n\n- **200**: the user.\n- **401**: token missing, invalid or expired (run Refresh), or the user has been deactivated."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () => pm.response.to.have.status(200));",
+                  "",
+                  "if (pm.response.code === 200) {",
+                  "  const user = pm.response.json();",
+                  "  pm.test('is the logged-in user', () => {",
+                  "    pm.expect(user.username).to.eql(pm.environment.get('username'));",
+                  "    pm.expect(user.full_name).to.be.a('string');",
+                  "    pm.expect(user.roles).to.be.an('array');",
+                  "  });",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Refresh",
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "POST",
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/auth/refresh",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "auth", "refresh"]
+            },
+            "description": "Issues a new access token using the `refresh_token` cookie (sent by Postman's cookie jar). No body.\n\n- **200**: same shape as Login. Roles are re-read, so role changes show up here. The cookie is not renewed.\n- **401**: no cookie, or the session is expired, revoked (logged out), or the user was deactivated. The cookie is cleared.\n\nThe test script saves the new `access_token` to `accessToken`."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () => pm.response.to.have.status(200));",
+                  "",
+                  "if (pm.response.code === 200) {",
+                  "  const body = pm.response.json();",
+                  "  pm.environment.set('accessToken', body.access_token);",
+                  "  pm.test('returns a new access token', () => {",
+                  "    pm.expect(body.access_token).to.be.a('string').and.not.empty;",
+                  "    pm.expect(body.user.username).to.eql(pm.environment.get('username'));",
+                  "  });",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Logout",
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "POST",
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/auth/logout",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "auth", "logout"]
+            },
+            "description": "Revokes the session behind the `refresh_token` cookie and clears the cookie. No body.\n\n- **204**: always, also without a cookie or when called twice.\n\nAfter this, Refresh returns 401. The access token already issued stays valid until it expires (max 15 min); the test script clears `accessToken` so the next requests don't use it."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 204', () => pm.response.to.have.status(204));",
+                  "pm.environment.set('accessToken', '');"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Negative cases",
+      "description": "Requests that must be rejected. Run them after Auth → Logout (the Collection Runner does this in order).",
+      "item": [
+        {
+          "name": "Login - wrong password",
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"username\": \"{{username}}\",\n  \"password\": \"definitely-not-the-password\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/auth/login",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "auth", "login"]
+            },
+            "description": "Expect 401 with the generic message, which doesn't reveal whether the username exists."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 401', () => pm.response.to.have.status(401));",
+                  "pm.test('generic error message', () => {",
+                  "  pm.expect(pm.response.json().error).to.eql('invalid username or password');",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Login - missing fields",
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"username\": \"{{username}}\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/auth/login",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "auth", "login"]
+            },
+            "description": "Expect 400: Gin's validation rejects a body without a password."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 400', () => pm.response.to.have.status(400));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Me - no token",
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "GET",
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/auth/me",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "auth", "me"]
+            },
+            "description": "Expect 401 `missing bearer token`."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 401', () => pm.response.to.have.status(401));",
+                  "pm.test('says the token is missing', () => {",
+                  "  pm.expect(pm.response.json().error).to.eql('missing bearer token');",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Me - invalid token",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                { "key": "token", "value": "not-a-real-token", "type": "string" }
+              ]
+            },
+            "method": "GET",
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/auth/me",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "auth", "me"]
+            },
+            "description": "Expect 401 `invalid or expired token`."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 401', () => pm.response.to.have.status(401));",
+                  "pm.test('says the token is invalid', () => {",
+                  "  pm.expect(pm.response.json().error).to.eql('invalid or expired token');",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Refresh - after logout",
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "POST",
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/auth/refresh",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "auth", "refresh"]
+            },
+            "description": "Run after Auth → Logout. Expect 401 `session expired or revoked`: the cookie was cleared and the session revoked."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 401', () => pm.response.to.have.status(401));",
+                  "pm.test('session is gone', () => {",
+                  "  pm.expect(pm.response.json().error).to.eql('session expired or revoked');",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

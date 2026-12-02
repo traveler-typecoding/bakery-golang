@@ -1,6 +1,6 @@
 # Database migrations: reference
 
-Describes every file in `migrations/` as of version **00021**.
+Describes every file in `migrations/` as of version **00022**.
 Database: PostgreSQL 16. Migration tool: [goose](https://github.com/pressly/goose).
 Update this document whenever you add a migration.
 
@@ -23,7 +23,7 @@ Update this document whenever you add a migration.
 | Schema | Purpose | Objects |
 |---|---|---|
 | `org` | Company structure: outlets, jobs, people | outlets, positions, employees, employee_assignments, view employee_current_assignment |
-| `auth` | Login and permissions | roles, users, user_roles |
+| `auth` | Login and permissions | roles, users, user_roles, sessions |
 | `inventory` | What is stocked, how it is made, how it moves | units, item_categories, suppliers, items, recipes, recipe_lines, stock_movements |
 | `sales` | POS and customers | tax_rates, customers, sales, sale_lines, payments |
 | `public` | PostgreSQL default | extension btree_gist, goose_db_version |
@@ -53,6 +53,7 @@ Update this document whenever you add a migration.
 | 00019 | `00019_create_sale_lines.sql` | sales | `sale_lines` | 00013, 00018 |
 | 00020 | `00020_create_payments.sql` | sales | `payments` | 00018 |
 | 00021 | `00021_create_user_roles.sql` | auth | `user_roles` | 00006, 00007 |
+| 00022 | `00022_create_sessions.sql` | auth | `sessions` | 00007 |
 
 `goose down` reverses them in the opposite order. Every Down step drops only what its Up step created.
 
@@ -66,6 +67,7 @@ erDiagram
     employees ||--o| users : "logs in as"
     users ||--o{ user_roles : "has"
     roles ||--o{ user_roles : "granted to"
+    users ||--o{ sessions : "logged in via"
     item_categories ||--o{ items : "groups"
     units ||--o{ items : "base unit of"
     items ||--o{ recipes : "is output of"
@@ -396,6 +398,23 @@ Which roles each user holds. Permissions are the combination of all of a user's 
 | granted_at | timestamptz | required, default `now()` |
 
 Primary key: `(user_id, role_id)`. Index: `idx_user_roles_role (role_id)`.
+
+## 00022 · `auth.sessions`
+
+One row per login (device/browser), backing the refresh token. The refresh token itself is only in the client's HttpOnly cookie; the table stores its SHA-256 hash, so a database leak doesn't hand out working tokens. Logout sets `revoked_at`. The backend decides whether a session is still valid (not revoked, `expires_at` in the future, user and employee still active); the database only stores the values.
+
+| Column | Type | Rules |
+|---|---|---|
+| id | bigint | PK, identity; also the `sid` claim in the access token |
+| user_id | bigint | required, FK → `auth.users(id)`; a user with sessions can't be deleted |
+| token_hash | text | required, unique; hex SHA-256 of the refresh token |
+| user_agent | text | browser/device that logged in, truncated to 512 characters by the backend |
+| ip_address | inet | client IP at login |
+| created_at | timestamptz | required, default `now()`; login time |
+| expires_at | timestamptz | required; login time + `REFRESH_TOKEN_TTL` (7 days) |
+| revoked_at | timestamptz | set on logout; NULL while active |
+
+Index: `idx_sessions_user (user_id)`, e.g. for "log out all devices". `token_hash` is indexed by its unique constraint.
 
 ---
 
