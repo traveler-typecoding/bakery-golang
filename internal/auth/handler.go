@@ -9,6 +9,9 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+
+	"bakery-golang/internal/apierror"
+	"bakery-golang/internal/requestid"
 )
 
 const (
@@ -52,15 +55,28 @@ type tokenResponse struct {
 	TokenType   string   `json:"token_type"`
 	ExpiresIn   int      `json:"expires_in"` // seconds until the access token expires
 	User        UserInfo `json:"user"`
+	RequestID   string   `json:"request_id"`
 }
 
-func newTokenResponse(r TokenResult) tokenResponse {
+func newTokenResponse(c *gin.Context, r TokenResult) tokenResponse {
 	return tokenResponse{
 		AccessToken: r.Access.Token,
 		TokenType:   "Bearer",
 		ExpiresIn:   int(time.Until(r.Access.ExpiresAt).Round(time.Second) / time.Second),
 		User:        r.User,
+		RequestID:   requestid.FromContext(c.Request.Context()),
 	}
+}
+
+// meResponse is UserInfo with request_id next to its fields:
+// {"id", "username", "full_name", "roles", "request_id"}.
+type meResponse struct {
+	UserInfo
+	RequestID string `json:"request_id"`
+}
+
+func newMeResponse(c *gin.Context, info UserInfo) meResponse {
+	return meResponse{UserInfo: info, RequestID: requestid.FromContext(c.Request.Context())}
 }
 
 // POST /auth/login  {"username": "...", "password": "..."}
@@ -68,13 +84,13 @@ func newTokenResponse(r TokenResult) tokenResponse {
 func (h *Handler) login(c *gin.Context) {
 	var req loginRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "username and password are required"})
+		apierror.Abort(c, http.StatusBadRequest, "username and password are required")
 		return
 	}
 
 	res, err := h.svc.Login(c.Request.Context(), strings.TrimSpace(req.Username), req.Password, clientInfo(c))
 	if errors.Is(err, ErrInvalidCredentials) {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": err.Error()})
+		apierror.Abort(c, http.StatusUnauthorized, err.Error())
 		return
 	}
 	if err != nil {
@@ -83,7 +99,7 @@ func (h *Handler) login(c *gin.Context) {
 	}
 
 	h.setRefreshCookie(c, res.RefreshToken, res.RefreshExpiresAt)
-	c.JSON(http.StatusOK, newTokenResponse(res.TokenResult))
+	c.JSON(http.StatusOK, newTokenResponse(c, res.TokenResult))
 }
 
 // POST /auth/refresh  (refresh cookie, no body)
@@ -93,14 +109,14 @@ func (h *Handler) refresh(c *gin.Context) {
 	res, err := h.svc.Refresh(c.Request.Context(), token)
 	if errors.Is(err, ErrInvalidSession) {
 		h.clearRefreshCookie(c)
-		c.JSON(http.StatusUnauthorized, gin.H{"error": err.Error()})
+		apierror.Abort(c, http.StatusUnauthorized, err.Error())
 		return
 	}
 	if err != nil {
 		internalError(c, "refresh", err)
 		return
 	}
-	c.JSON(http.StatusOK, newTokenResponse(res))
+	c.JSON(http.StatusOK, newTokenResponse(c, res))
 }
 
 // POST /auth/logout  (refresh cookie, no body)
@@ -120,19 +136,19 @@ func (h *Handler) logout(c *gin.Context) {
 func (h *Handler) me(c *gin.Context) {
 	id, ok := CurrentIdentity(c)
 	if !ok {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "not logged in"})
+		apierror.Abort(c, http.StatusUnauthorized, "not logged in")
 		return
 	}
 	info, err := h.svc.Me(c.Request.Context(), id.UserID)
 	if errors.Is(err, ErrInvalidSession) {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": err.Error()})
+		apierror.Abort(c, http.StatusUnauthorized, err.Error())
 		return
 	}
 	if err != nil {
 		internalError(c, "me", err)
 		return
 	}
-	c.JSON(http.StatusOK, info)
+	c.JSON(http.StatusOK, newMeResponse(c, info))
 }
 
 func (h *Handler) setRefreshCookie(c *gin.Context, token string, expiresAt time.Time) {
@@ -172,7 +188,9 @@ func clientInfo(c *gin.Context) ClientInfo {
 	return ClientInfo{UserAgent: ua, IP: ip}
 }
 
+// internalError logs err (with request_id, via the request context) and hides
+// it from the client behind a generic 500.
 func internalError(c *gin.Context, op string, err error) {
 	slog.ErrorContext(c.Request.Context(), "auth request failed", "op", op, "err", err)
-	c.JSON(http.StatusInternalServerError, gin.H{"error": "internal server error"})
+	apierror.Abort(c, http.StatusInternalServerError, "internal server error")
 }

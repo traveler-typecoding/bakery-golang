@@ -10,8 +10,10 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"bakery-golang/internal/apierror"
 	"bakery-golang/internal/auth"
 	"bakery-golang/internal/config"
+	"bakery-golang/internal/requestid"
 )
 
 // Deps are the services the routes need. main.go builds them.
@@ -31,14 +33,16 @@ type Deps struct {
 //	GET  /api/v1/auth/me         requires a Bearer token
 func NewRouter(d Deps) (*gin.Engine, error) {
 	r := gin.New()
-	r.Use(gin.Logger(), gin.Recovery())
+	// requestid first so the access log and recovery can use the ID. Recovery
+	// sits inside accessLog, so a panic is logged with status 500.
+	r.Use(requestid.Middleware(), accessLog(), gin.CustomRecovery(recovered))
 	if err := r.SetTrustedProxies(d.Config.TrustedProxies); err != nil {
 		return nil, fmt.Errorf("TRUSTED_PROXIES: %w", err)
 	}
 
 	r.GET("/health", health(d.DB))
 	r.NoRoute(func(c *gin.Context) {
-		c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
+		apierror.Abort(c, http.StatusNotFound, "not found")
 	})
 
 	api := r.Group("/api/v1")
@@ -61,9 +65,13 @@ func health(db *pgxpool.Pool) gin.HandlerFunc {
 		ctx, cancel := context.WithTimeout(c.Request.Context(), 2*time.Second)
 		defer cancel()
 		if err := db.Ping(ctx); err != nil {
-			c.JSON(http.StatusServiceUnavailable, gin.H{"status": "error", "database": "unreachable"})
+			c.JSON(http.StatusServiceUnavailable, gin.H{
+				"status":     "error",
+				"database":   "unreachable",
+				"request_id": requestid.FromContext(ctx),
+			})
 			return
 		}
-		c.JSON(http.StatusOK, gin.H{"status": "ok"})
+		c.JSON(http.StatusOK, gin.H{"status": "ok", "request_id": requestid.FromContext(ctx)})
 	}
 }

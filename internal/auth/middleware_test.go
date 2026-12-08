@@ -1,12 +1,16 @@
 package auth
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
 
 	"github.com/gin-gonic/gin"
+
+	"bakery-golang/internal/apierror"
+	"bakery-golang/internal/requestid"
 )
 
 func TestRequireAuthAndRole(t *testing.T) {
@@ -14,6 +18,7 @@ func TestRequireAuthAndRole(t *testing.T) {
 	tokens := NewTokenManager(testSecret, 15*time.Minute)
 
 	r := gin.New()
+	r.Use(requestid.Middleware())
 	r.GET("/me", RequireAuth(tokens), func(c *gin.Context) {
 		id, _ := CurrentIdentity(c)
 		c.JSON(http.StatusOK, gin.H{"user_id": id.UserID})
@@ -49,6 +54,16 @@ func TestRequireAuthAndRole(t *testing.T) {
 			r.ServeHTTP(w, req)
 			if w.Code != tt.want {
 				t.Errorf("status = %d, want %d (body %s)", w.Code, tt.want, w.Body.String())
+			}
+			if w.Code == http.StatusOK {
+				return
+			}
+			var body apierror.Response
+			if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+				t.Fatalf("body %q: %v", w.Body.String(), err)
+			}
+			if id := w.Header().Get(requestid.Header); body.Error == "" || id == "" || body.RequestID != id {
+				t.Errorf("body = %+v, header id = %q; want error and matching request_id", body, id)
 			}
 		})
 	}

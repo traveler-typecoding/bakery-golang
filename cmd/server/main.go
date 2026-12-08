@@ -15,10 +15,14 @@ import (
 	"bakery-golang/internal/auth"
 	"bakery-golang/internal/config"
 	"bakery-golang/internal/database"
+	"bakery-golang/internal/requestid"
 	"bakery-golang/internal/server"
 )
 
 func main() {
+	// Text logs to stdout; lines logged with a request context get request_id.
+	slog.SetDefault(slog.New(requestid.NewLogHandler(slog.NewTextHandler(os.Stdout, nil))))
+
 	if err := run(); err != nil {
 		slog.Error("backend stopped", "err", err)
 		os.Exit(1)

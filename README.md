@@ -120,6 +120,31 @@ file into the container (`env_file`) and overrides only `DATABASE_URL` (host
 `postgres`) and `APP_PORT`. The database user, password and name are set in
 `bakery-infra/.env`.
 
+## Run locally (without Docker for the backend)
+
+Needs Go (see `go.mod`), goose (see [Install goose](#install-goose-once)), and
+a `.env` made from `.env.example` with `JWT_SECRET` filled in. Postgres still
+has to run somewhere: either only the compose Postgres, or a local
+PostgreSQL 16 install with the user, password and database from `.env`.
+
+```cmd
+:: Postgres only, from bakery-infra
+docker compose up -d postgres
+
+:: then from this repo
+goose up             :: apply pending migrations
+go run ./cmd/server  :: http://localhost:8080/health  (also checks the database)
+go run ./cmd/seed -username owner -name "Hans Kristian" -employee-no EMP-0001   :: once, on an empty database
+```
+
+Port 8080 must be free, so stop the compose backend first if it is running
+(`docker compose stop backend` in bakery-infra). `go run` does not reload on
+changes; press Ctrl+C and run it again. `.air.toml` is meant for the Linux dev
+container and does not work as-is on Windows.
+
+The frontend's `npm start` proxies `/api` to `localhost:8080`, so it works
+with this setup unchanged.
+
 ## Run standalone (just this service)
 
 ```bash

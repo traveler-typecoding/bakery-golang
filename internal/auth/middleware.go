@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"bakery-golang/internal/apierror"
 	"net/http"
 	"slices"
 	"strings"
@@ -29,17 +30,17 @@ func RequireAuth(tokens *TokenManager) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		raw, ok := bearerToken(c.GetHeader("Authorization"))
 		if !ok {
-			abortJSON(c, http.StatusUnauthorized, "missing bearer token")
+			apierror.Abort(c, http.StatusUnauthorized, "missing bearer token")
 			return
 		}
 		claims, err := tokens.Parse(raw)
 		if err != nil {
-			abortJSON(c, http.StatusUnauthorized, "invalid or expired token")
+			apierror.Abort(c, http.StatusUnauthorized, "invalid or expired token")
 			return
 		}
 		userID, err := claims.UserID()
 		if err != nil {
-			abortJSON(c, http.StatusUnauthorized, "invalid or expired token")
+			apierror.Abort(c, http.StatusUnauthorized, "invalid or expired token")
 			return
 		}
 		c.Set(identityKey, Identity{UserID: userID, SessionID: claims.SessionID, Roles: claims.Roles})
@@ -53,11 +54,11 @@ func RequireRole(codes ...string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		id, ok := CurrentIdentity(c)
 		if !ok {
-			abortJSON(c, http.StatusUnauthorized, "not logged in")
+			apierror.Abort(c, http.StatusUnauthorized, "not logged in")
 			return
 		}
 		if !id.HasAnyRole(codes...) {
-			abortJSON(c, http.StatusForbidden, "you don't have permission for this action")
+			apierror.Abort(c, http.StatusForbidden, "you don't have permission for this action")
 			return
 		}
 		c.Next()
@@ -81,8 +82,4 @@ func bearerToken(header string) (string, bool) {
 		return "", false
 	}
 	return token, true
-}
-
-func abortJSON(c *gin.Context, status int, message string) {
-	c.AbortWithStatusJSON(status, gin.H{"error": message})
 }
