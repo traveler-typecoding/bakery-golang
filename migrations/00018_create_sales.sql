@@ -8,7 +8,7 @@ CREATE TABLE sales.sales (
     customer_id     bigint REFERENCES sales.customers(id),
     cashier_id      bigint NOT NULL REFERENCES auth.users(id),
     status          text NOT NULL DEFAULT 'completed'
-                    CHECK (status IN ('open','completed','void','refunded')),
+                    CHECK (status IN ('open','completed','void','partially_refunded','refunded')),
     subtotal        numeric(18,2) NOT NULL,
     discount_total  numeric(18,2) NOT NULL DEFAULT 0,
     tax_total       numeric(18,2) NOT NULL DEFAULT 0,

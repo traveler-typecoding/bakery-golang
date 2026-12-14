@@ -1,6 +1,7 @@
 -- +goose Up
 -- No ON DELETE CASCADE: a sale that has lines cannot be deleted.
--- Cancel a sale with sales.status ('void', 'refunded') instead.
+-- Cancel a sale with sales.status ('void') instead; refunds go through
+-- sales.refunds (00023) and sales.refund_lines (00024).
 CREATE TABLE sales.sale_lines (
     id          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     sale_id     bigint NOT NULL REFERENCES sales.sales(id),

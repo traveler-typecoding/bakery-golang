@@ -15,11 +15,12 @@ CREATE TABLE inventory.stock_movements (
     item_id         bigint NOT NULL REFERENCES inventory.items(id),
     movement_type   text NOT NULL
                     CHECK (movement_type IN ('purchase','production_in','production_out',
-                                             'sale','waste','adjustment','transfer_in','transfer_out')),
+                                             'sale','sale_return','waste','adjustment',
+                                             'transfer_in','transfer_out')),
     qty_change      numeric(18,4) NOT NULL CHECK (qty_change <> 0),  -- signed, base unit
     unit_cost       numeric(18,4),                                   -- cost per base unit, if known
     expiry_date     date,
-    reference_type  text,                                            -- 'sale', 'purchase_order', ...
+    reference_type  text,                                            -- 'sale', 'refund', 'purchase_order', ...
     reference_id    bigint,
     note            text,
     created_by      bigint REFERENCES auth.users(id),

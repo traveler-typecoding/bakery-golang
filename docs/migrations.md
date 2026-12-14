@@ -1,6 +1,6 @@
 # Database migrations: reference
 
-Describes every file in `migrations/` as of version **00022**.
+Describes every file in `migrations/` as of version **00024**.
 Database: PostgreSQL 16. Migration tool: [goose](https://github.com/pressly/goose).
 Update this document whenever you add a migration.
 
@@ -25,7 +25,7 @@ Update this document whenever you add a migration.
 | `org` | Company structure: outlets, jobs, people | outlets, positions, employees, employee_assignments, view employee_current_assignment |
 | `auth` | Login and permissions | roles, users, user_roles, sessions |
 | `inventory` | What is stocked, how it is made, how it moves | units, item_categories, suppliers, items, recipes, recipe_lines, stock_movements |
-| `sales` | POS and customers | tax_rates, customers, sales, sale_lines, payments |
+| `sales` | POS and customers | tax_rates, customers, sales, sale_lines, payments, refunds, refund_lines |
 | `public` | PostgreSQL default | extension btree_gist, goose_db_version |
 
 ## Migration list
@@ -54,6 +54,8 @@ Update this document whenever you add a migration.
 | 00020 | `00020_create_payments.sql` | sales | `payments` | 00018 |
 | 00021 | `00021_create_user_roles.sql` | auth | `user_roles` | 00006, 00007 |
 | 00022 | `00022_create_sessions.sql` | auth | `sessions` | 00007 |
+| 00023 | `00023_create_refunds.sql` | sales | `refunds` | 00007, 00018 |
+| 00024 | `00024_create_refund_lines.sql` | sales | `refund_lines` | 00019, 00023 |
 
 `goose down` reverses them in the opposite order. Every Down step drops only what its Up step created.
 
@@ -81,9 +83,12 @@ erDiagram
     sales ||--|{ sale_lines : "contains"
     items ||--o{ sale_lines : "sold as"
     sales ||--o{ payments : "paid by"
+    sales ||--o{ refunds : "refunded by"
+    refunds ||--|{ refund_lines : "contains"
+    sale_lines ||--o{ refund_lines : "returned as"
 ```
 
-Not drawn, to keep the diagram readable: `created_by` / `granted_by` columns pointing to `auth.users`, and `suppliers` and `tax_rates`, which have no foreign keys yet (`items.tax_rate_code` matches `tax_rates.code` by value).
+Not drawn, to keep the diagram readable: `created_by` / `granted_by` / `requested_by` / `decided_by` / `completed_by` / `cancelled_by` columns pointing to `auth.users`, and `suppliers` and `tax_rates`, which have no foreign keys yet (`items.tax_rate_code` matches `tax_rates.code` by value).
 
 ---
 
@@ -301,11 +306,11 @@ Append-only stock ledger. **Never UPDATE or DELETE rows**; corrections are new r
 | id | bigint | PK, identity |
 | outlet_id | bigint | required, FK → `org.outlets(id)` |
 | item_id | bigint | required, FK → `inventory.items(id)` |
-| movement_type | text | required; one of `purchase`, `production_in`, `production_out`, `sale`, `waste`, `adjustment`, `transfer_in`, `transfer_out` |
+| movement_type | text | required; one of `purchase`, `production_in`, `production_out`, `sale`, `sale_return`, `waste`, `adjustment`, `transfer_in`, `transfer_out` |
 | qty_change | numeric(18,4) | required, ≠ 0; signed, in base unit |
 | unit_cost | numeric(18,4) | cost per base unit, if known |
 | expiry_date | date | |
-| reference_type | text | e.g. `sale`, `purchase_order` |
+| reference_type | text | e.g. `sale`, `refund`, `purchase_order` |
 | reference_id | bigint | id in the referenced table (not a foreign key) |
 | note | text | |
 | created_by | bigint | FK → `auth.users(id)` |
@@ -341,7 +346,7 @@ Sale header (one receipt).
 | receipt_no | text | required |
 | customer_id | bigint | FK → `sales.customers(id)`; NULL for walk-in customers |
 | cashier_id | bigint | required, FK → `auth.users(id)` |
-| status | text | required, default `completed`; one of `open`, `completed`, `void`, `refunded` |
+| status | text | required, default `completed`; one of `open`, `completed`, `void`, `partially_refunded`, `refunded`. The backend sets the refund values when a refund is completed (see 00023). |
 | subtotal | numeric(18,2) | required, ≥ 0 |
 | discount_total | numeric(18,2) | required, default `0`, ≥ 0 |
 | tax_total | numeric(18,2) | required, default `0`, ≥ 0 |
@@ -369,7 +374,7 @@ Items on a receipt. Price and tax are snapshots, so later price changes don't re
 | tax_amount | numeric(18,2) | required, default `0`, ≥ 0 |
 | line_total | numeric(18,2) | required, ≥ 0 |
 
-Indexes: `idx_sale_lines_sale (sale_id)`, `idx_sale_lines_item (item_id)`. Cancel a sale with `sales.status` (`void`, `refunded`); don't delete it.
+Indexes: `idx_sale_lines_sale (sale_id)`, `idx_sale_lines_item (item_id)`. Cancel a sale with `sales.status` (`void`); don't delete it. Refunds go through `sales.refunds` and `sales.refund_lines` (00023, 00024).
 
 ## 00020 · `sales.payments`
 
@@ -415,6 +420,61 @@ One row per login (device/browser), backing the refresh token. The refresh token
 | revoked_at | timestamptz | set on logout; NULL while active |
 
 Index: `idx_sessions_user (user_id)`, e.g. for "log out all devices". `token_hash` is indexed by its unique constraint.
+
+## 00023 · `sales.refunds`
+
+One row per refund request on a sale. A refund can cover the whole receipt or only some lines and quantities (see `refund_lines`). Approval is recorded on the row.
+
+Flow (two steps, enforced by the backend):
+
+```
+pending ──approve──▶ approved ──cashier pays back──▶ completed
+   │  └──reject───▶ rejected
+   └─────┴──cancel──▶ cancelled   (from pending or approved)
+```
+
+| Column | Type | Rules |
+|---|---|---|
+| id | bigint | PK, identity |
+| sale_id | bigint | required, FK → `sales.sales(id)` |
+| status | text | required, default `pending`; one of `pending`, `approved`, `rejected`, `completed`, `cancelled` |
+| reason | text | required; why the customer wants a refund |
+| refund_total | numeric(18,2) | required, > 0; computed by the backend from the lines |
+| refund_method | text | required; one of `cash`, `card`, `qris`, `ewallet`, `transfer` |
+| reference | text | gateway or terminal reference for non-cash refunds |
+| requested_by | bigint | required, FK → `auth.users(id)` |
+| requested_at | timestamptz | required, default `now()` |
+| decided_by | bigint | FK → `auth.users(id)`; approver or rejecter |
+| decided_at | timestamptz | set together with `decided_by` |
+| decision_note | text | e.g. rejection reason |
+| completed_by | bigint | FK → `auth.users(id)`; cashier who paid the money back |
+| completed_at | timestamptz | set together with `completed_by` |
+| cancelled_by | bigint | FK → `auth.users(id)` |
+| cancelled_at | timestamptz | set together with `cancelled_by` |
+
+The database only checks that each step's user and time are set together. The backend enforces everything else:
+- Allowed status changes (the flow above), and that each step's columns are filled when its status is set.
+- Who may approve or reject: role, the approver works at the sale's outlet (`org.employee_assignments`), and the approver is not the requester.
+- Completing a refund in one transaction: status `completed`, a `sale_return` row in `inventory.stock_movements` (+qty, `reference_type` `refund`) for each line with `restock`, and `sales.sales.status` set to `partially_refunded` or `refunded`.
+
+Indexes: `idx_refunds_sale (sale_id)`, `idx_refunds_pending (requested_at) WHERE status = 'pending'` for the approval queue.
+
+## 00024 · `sales.refund_lines`
+
+Which sale lines a refund covers and how many of each.
+
+| Column | Type | Rules |
+|---|---|---|
+| id | bigint | PK, identity |
+| refund_id | bigint | required, FK → `sales.refunds(id)`; a refund with lines can't be deleted |
+| sale_line_id | bigint | required, FK → `sales.sale_lines(id)` |
+| qty | numeric(18,4) | required, > 0 |
+| amount | numeric(18,2) | required, ≥ 0; money returned for this line |
+| restock | boolean | required, default `false`; `true` puts the goods back into stock |
+
+Unique: `(refund_id, sale_line_id)`. Index: `idx_refund_lines_sale_line (sale_line_id)`.
+
+The backend checks that, per sale line, the quantity in refunds that are not `rejected` or `cancelled` doesn't exceed `sale_lines.qty`. To stop two concurrent requests from both passing that check, lock the sale first (`SELECT ... FROM sales.sales WHERE id = $1 FOR UPDATE`) in the same transaction.
 
 ---
 
