@@ -2,7 +2,7 @@
   "info": {
     "_postman_id": "6f1d3c2a-8b4e-4c1f-9a7d-2e5b8c0f4a11",
     "name": "Bakery API",
-    "description": "API of bakery-golang.\n\n**Setup**\n1. Import this collection and `bakery-local.postman_environment.json`, then select the **Bakery Local** environment.\n2. In the environment, set the *current value* of `password` to the password you gave `go run ./cmd/seed`.\n3. Run **Auth → Login**. It saves the access token in `accessToken`; every other request sends it as `Authorization: Bearer {{accessToken}}` (collection-level auth).\n\n**Refresh cookie**\nLogin also sets the `refresh_token` HttpOnly cookie (path `/api/v1/auth`, 7 days). Postman keeps it in its cookie jar and sends it to Refresh and Logout by itself. See it under **Cookies** (below the Send button). Delete it there to simulate a logged-out browser.\n\n**Access token**\nValid 15 minutes. When Me returns 401, run **Refresh** to get a new one. After Logout, Refresh stops working at once, but an access token that was already issued keeps working until it expires.\n\n**Via nginx**\nTo test through the frontend's nginx instead of calling the backend directly, set `baseUrl` to `http://localhost:4200`. The paths are the same.\n\n**Collection Runner**\nThe requests are ordered so the whole collection can run top to bottom: the negative cases at the end expect the logout to have happened.",
+    "description": "API of bakery-golang.\n\n**Setup**\n1. Import this collection and `bakery-local.postman_environment.json`, then select the **Bakery Local** environment.\n2. In the environment, set the *current value* of `password` to the password you gave `go run ./cmd/seed`.\n3. Run **Auth → Login**. It saves the access token in `accessToken`; every other request sends it as `Authorization: Bearer {{accessToken}}` (collection-level auth).\n\n**Refresh cookie**\nLogin also sets the `refresh_token` HttpOnly cookie (path `/api/v1/auth`, 7 days). Postman keeps it in its cookie jar and sends it to Refresh and Logout by itself. See it under **Cookies** (below the Send button). Delete it there to simulate a logged-out browser.\n\n**Access token**\nValid 15 minutes. When Me returns 401, run **Refresh** to get a new one. After Logout, Refresh stops working at once, but an access token that was already issued keeps working until it expires.\n\n**Via nginx**\nTo test through the frontend's nginx instead of calling the backend directly, set `baseUrl` to `http://localhost:4200`. The paths are the same.\n\n**Collection Runner**\nThe requests are ordered so the whole collection can run top to bottom: Auth (ending with Logout), then the negative cases, which expect the logout to have happened, then Admin, which logs in again by itself (needs a `super_admin` user).",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "auth": {
@@ -80,6 +80,7 @@
                   "  pm.test('returns the user', () => {",
                   "    pm.expect(body.user.username).to.eql(pm.environment.get('username'));",
                   "    pm.expect(body.user.roles).to.be.an('array');",
+                  "    pm.expect(body.user.permissions).to.be.an('array');",
                   "  });",
                   "  pm.test('sets the refresh_token cookie', () => {",
                   "    pm.expect(pm.cookies.has('refresh_token')).to.be.true;",
@@ -99,7 +100,7 @@
               "host": ["{{baseUrl}}"],
               "path": ["api", "v1", "auth", "me"]
             },
-            "description": "Current user, re-read from the database: `id`, `username`, `full_name`, `roles`.\n\nAuth: `Authorization: Bearer {{accessToken}}` (inherited from the collection).\n\n- **200**: the user.\n- **401**: token missing, invalid or expired (run Refresh), or the user has been deactivated."
+            "description": "Current user, re-read from the database: `id`, `username`, `full_name`, `roles`, `permissions` (e.g. `outlets.create`; a `super_admin` may do everything).\n\nAuth: `Authorization: Bearer {{accessToken}}` (inherited from the collection).\n\n- **200**: the user.\n- **401**: token missing, invalid or expired (run Refresh), or the user has been deactivated."
           },
           "event": [
             {
@@ -115,6 +116,7 @@
                   "    pm.expect(user.username).to.eql(pm.environment.get('username'));",
                   "    pm.expect(user.full_name).to.be.a('string');",
                   "    pm.expect(user.roles).to.be.an('array');",
+                  "    pm.expect(user.permissions).to.be.an('array');",
                   "  });",
                   "}"
                 ]
@@ -338,6 +340,327 @@
               }
             }
           ]
+        }
+      ]
+    },
+    {
+      "name": "Admin",
+      "description": "Roles (Groups), permissions and user access. Every request needs a `super_admin` token: log in with a user that `go run ./cmd/seed` created or promoted. If `accessToken` is empty (e.g. after Auth → Logout), the folder's pre-request script logs in once with `username` and `password` from the environment.\n\nThe requests run in order: they create the role `postman_test`, give it and an override to the logged-in user, then remove both again and delete the role. If a run stopped halfway, delete `postman_test` (and its users) before running again. Then they create the user `postman_user` (or reuse it on later runs: users can't be deleted), edit it, set its password and leave it deactivated.\n\nChanges reach a user's token at their next Refresh (at most 15 minutes).",
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "// Runs before every request in this folder. After Auth → Logout (e.g. in the",
+              "// Collection Runner) accessToken is empty, so log in once with username/password.",
+              "if (!pm.environment.get('accessToken')) {",
+              "  pm.sendRequest({",
+              "    url: pm.environment.get('baseUrl') + '/api/v1/auth/login',",
+              "    method: 'POST',",
+              "    header: { 'Content-Type': 'application/json' },",
+              "    body: {",
+              "      mode: 'raw',",
+              "      raw: JSON.stringify({",
+              "        username: pm.environment.get('username'),",
+              "        password: pm.environment.get('password'),",
+              "      }),",
+              "    },",
+              "  }, (err, res) => {",
+              "    if (!err && res.code === 200) {",
+              "      pm.environment.set('accessToken', res.json().access_token);",
+              "    }",
+              "  });",
+              "}"
+            ]
+          }
+        }
+      ],
+      "item": [
+        {
+          "name": "List permissions",
+          "request": {
+            "method": "GET",
+            "url": { "raw": "{{baseUrl}}/api/v1/admin/permissions", "host": ["{{baseUrl}}"], "path": ["api", "v1", "admin", "permissions"] },
+            "description": "The permission catalog: `code` (e.g. `outlets.create`), `resource`, `action`, `description`. Inserted by `cmd/seed` from `auth.Resources`.\n\n- **200** `{\"permissions\": [...]}`\n- **403**: not a super admin."
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 200', () => pm.response.to.have.status(200));",
+            "pm.test('has outlets.read', () => {",
+            "  pm.expect(pm.response.json().permissions.map(p => p.code)).to.include('outlets.read');",
+            "});"
+          ] } }]
+        },
+        {
+          "name": "List roles",
+          "request": {
+            "method": "GET",
+            "url": { "raw": "{{baseUrl}}/api/v1/admin/roles", "host": ["{{baseUrl}}"], "path": ["api", "v1", "admin", "roles"] },
+            "description": "Every role with `id`, `code`, `name`, `built_in` (true for `super_admin`, which can't be changed), `user_count` and `permissions`.\n\n- **200** `{\"roles\": [...]}`"
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 200', () => pm.response.to.have.status(200));",
+            "pm.test('super_admin is built in', () => {",
+            "  const root = pm.response.json().roles.find(r => r.code === 'super_admin');",
+            "  pm.expect(root.built_in).to.be.true;",
+            "});"
+          ] } }]
+        },
+        {
+          "name": "Create role",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"code\": \"postman_test\",\n  \"name\": \"Postman Test\"\n}", "options": { "raw": { "language": "json" } } },
+            "url": { "raw": "{{baseUrl}}/api/v1/admin/roles", "host": ["{{baseUrl}}"], "path": ["api", "v1", "admin", "roles"] },
+            "description": "Creates a role without permissions. `code`: 2 to 50 lowercase letters, digits or underscores, starting with a letter; it can't be changed later. `name`: up to 100 characters.\n\n- **201**: the role.\n- **400**: invalid code or name, or the reserved code `super_admin`.\n- **409**: the code already exists.\n\nThe test script saves the id in `roleId`."
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 201', () => pm.response.to.have.status(201));",
+            "if (pm.response.code === 201) {",
+            "  const role = pm.response.json();",
+            "  pm.environment.set('roleId', role.id);",
+            "  pm.test('has no permissions yet', () => pm.expect(role.permissions).to.eql([]));",
+            "}"
+          ] } }]
+        },
+        {
+          "name": "Rename role",
+          "request": {
+            "method": "PUT",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"name\": \"Postman Test Group\"\n}", "options": { "raw": { "language": "json" } } },
+            "url": { "raw": "{{baseUrl}}/api/v1/admin/roles/{{roleId}}", "host": ["{{baseUrl}}"], "path": ["api", "v1", "admin", "roles", "{{roleId}}"] },
+            "description": "Changes the display name only.\n\n- **200**: the role.\n- **404**: no such role.\n- **409**: the `super_admin` role."
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 200', () => pm.response.to.have.status(200));",
+            "pm.test('name changed', () => pm.expect(pm.response.json().name).to.eql('Postman Test Group'));"
+          ] } }]
+        },
+        {
+          "name": "Set role permissions",
+          "request": {
+            "method": "PUT",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"permissions\": [\"outlets.read\", \"employees.read\"]\n}", "options": { "raw": { "language": "json" } } },
+            "url": { "raw": "{{baseUrl}}/api/v1/admin/roles/{{roleId}}/permissions", "host": ["{{baseUrl}}"], "path": ["api", "v1", "admin", "roles", "{{roleId}}", "permissions"] },
+            "description": "Replaces the role's permissions with exactly this list. `[]` removes them all; leaving the field out is a 400, so a mistake can't wipe them.\n\n- **200**: the role.\n- **400**: unknown permission code.\n- **404**: no such role.\n- **409**: the `super_admin` role."
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 200', () => pm.response.to.have.status(200));",
+            "pm.test('has exactly the two permissions', () => {",
+            "  pm.expect(pm.response.json().permissions).to.eql(['employees.read', 'outlets.read']);",
+            "});"
+          ] } }]
+        },
+        {
+          "name": "Get role",
+          "request": {
+            "method": "GET",
+            "url": { "raw": "{{baseUrl}}/api/v1/admin/roles/{{roleId}}", "host": ["{{baseUrl}}"], "path": ["api", "v1", "admin", "roles", "{{roleId}}"] },
+            "description": "- **200**: the role.\n- **404**: no such role."
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 200', () => pm.response.to.have.status(200));",
+            "pm.test('is the test role', () => pm.expect(pm.response.json().code).to.eql('postman_test'));"
+          ] } }]
+        },
+        {
+          "name": "List users",
+          "request": {
+            "method": "GET",
+            "url": { "raw": "{{baseUrl}}/api/v1/admin/users", "host": ["{{baseUrl}}"], "path": ["api", "v1", "admin", "users"] },
+            "description": "Every user with `id`, `username`, `full_name`, `is_active` (login and employee both active) and `roles`.\n\n- **200** `{\"users\": [...]}`\n\nThe test script saves the logged-in user's id in `userId`."
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 200', () => pm.response.to.have.status(200));",
+            "const me = pm.response.json().users.find(u => u.username === pm.environment.get('username'));",
+            "pm.test('contains the logged-in user', () => pm.expect(me).to.be.an('object'));",
+            "if (me) pm.environment.set('userId', me.id);"
+          ] } }]
+        },
+        {
+          "name": "Set user roles",
+          "request": {
+            "method": "PUT",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"roles\": [\"postman_test\"]\n}", "options": { "raw": { "language": "json" } } },
+            "url": { "raw": "{{baseUrl}}/api/v1/admin/users/{{userId}}/roles", "host": ["{{baseUrl}}"], "path": ["api", "v1", "admin", "users", "{{userId}}", "roles"] },
+            "description": "Replaces the user's roles with exactly this list (role codes). `super_admin` is never given or taken away here: a user who has it keeps it, and asking for it is a 400 (only `cmd/seed` grants it).\n\n- **200**: the user's access (as in Get user access).\n- **400**: unknown role code, or `super_admin` in the list.\n- **404**: no such user."
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 200', () => pm.response.to.have.status(200));",
+            "pm.test('has the role and keeps super_admin', () => {",
+            "  pm.expect(pm.response.json().roles).to.include.members(['postman_test', 'super_admin']);",
+            "});"
+          ] } }]
+        },
+        {
+          "name": "Set user overrides",
+          "request": {
+            "method": "PUT",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"overrides\": [\n    { \"permission\": \"outlets.create\", \"effect\": \"allow\" },\n    { \"permission\": \"employees.read\", \"effect\": \"deny\" }\n  ]\n}", "options": { "raw": { "language": "json" } } },
+            "url": { "raw": "{{baseUrl}}/api/v1/admin/users/{{userId}}/permissions", "host": ["{{baseUrl}}"], "path": ["api", "v1", "admin", "users", "{{userId}}", "permissions"] },
+            "description": "Replaces the user's own overrides with exactly this list. `allow` adds a permission the roles don't give; `deny` takes away one they do. `[]` removes them all.\n\n- **200**: the user's access.\n- **400**: unknown permission, effect not `allow`/`deny`, or the same permission both allowed and denied.\n- **404**: no such user."
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 200', () => pm.response.to.have.status(200));",
+            "pm.test('override wins over the role', () => {",
+            "  const perms = pm.response.json().permissions;",
+            "  pm.expect(perms).to.include('outlets.create');",
+            "  pm.expect(perms).to.include('outlets.read');",
+            "  pm.expect(perms).to.not.include('employees.read');",
+            "});"
+          ] } }]
+        },
+        {
+          "name": "Get user access",
+          "request": {
+            "method": "GET",
+            "url": { "raw": "{{baseUrl}}/api/v1/admin/users/{{userId}}", "host": ["{{baseUrl}}"], "path": ["api", "v1", "admin", "users", "{{userId}}"] },
+            "description": "The user with `roles`, `is_super_admin` (may do everything, whatever `permissions` says), `overrides` and `permissions` (effective: what goes into the user's next access token).\n\n- **200**\n- **404**: no such user."
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 200', () => pm.response.to.have.status(200));",
+            "pm.test('shows two overrides', () => pm.expect(pm.response.json().overrides).to.have.lengthOf(2));"
+          ] } }]
+        },
+        {
+          "name": "Delete role - still in use",
+          "request": {
+            "method": "DELETE",
+            "url": { "raw": "{{baseUrl}}/api/v1/admin/roles/{{roleId}}", "host": ["{{baseUrl}}"], "path": ["api", "v1", "admin", "roles", "{{roleId}}"] },
+            "description": "Expect 409: a role can't be deleted while users hold it."
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 409', () => pm.response.to.have.status(409));"
+          ] } }]
+        },
+        {
+          "name": "Set user roles - super_admin",
+          "request": {
+            "method": "PUT",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"roles\": [\"super_admin\"]\n}", "options": { "raw": { "language": "json" } } },
+            "url": { "raw": "{{baseUrl}}/api/v1/admin/users/{{userId}}/roles", "host": ["{{baseUrl}}"], "path": ["api", "v1", "admin", "users", "{{userId}}", "roles"] },
+            "description": "Expect 400: `super_admin` can only be given with `cmd/seed`."
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 400', () => pm.response.to.have.status(400));"
+          ] } }]
+        },
+        {
+          "name": "Reset user overrides",
+          "request": {
+            "method": "PUT",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"overrides\": []\n}", "options": { "raw": { "language": "json" } } },
+            "url": { "raw": "{{baseUrl}}/api/v1/admin/users/{{userId}}/permissions", "host": ["{{baseUrl}}"], "path": ["api", "v1", "admin", "users", "{{userId}}", "permissions"] },
+            "description": "Removes the overrides set above."
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 200', () => pm.response.to.have.status(200));",
+            "pm.test('no overrides left', () => pm.expect(pm.response.json().overrides).to.eql([]));"
+          ] } }]
+        },
+        {
+          "name": "Reset user roles",
+          "request": {
+            "method": "PUT",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"roles\": []\n}", "options": { "raw": { "language": "json" } } },
+            "url": { "raw": "{{baseUrl}}/api/v1/admin/users/{{userId}}/roles", "host": ["{{baseUrl}}"], "path": ["api", "v1", "admin", "users", "{{userId}}", "roles"] },
+            "description": "Removes every role except `super_admin`, which the API never takes away."
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 200', () => pm.response.to.have.status(200));",
+            "pm.test('only super_admin left', () => pm.expect(pm.response.json().roles).to.eql(['super_admin']));"
+          ] } }]
+        },
+        {
+          "name": "Delete role",
+          "request": {
+            "method": "DELETE",
+            "url": { "raw": "{{baseUrl}}/api/v1/admin/roles/{{roleId}}", "host": ["{{baseUrl}}"], "path": ["api", "v1", "admin", "roles", "{{roleId}}"] },
+            "description": "Deletes a role no user holds, together with its permissions.\n\n- **204**\n- **404**: no such role.\n- **409**: users still hold it, or it is `super_admin`."
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 204', () => pm.response.to.have.status(204));"
+          ] } }]
+        },
+        {
+          "name": "Create user",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"username\": \"postman_user\",\n  \"password\": \"postman-pass-1\",\n  \"full_name\": \"Postman User\",\n  \"employee_no\": \"POSTMAN-0001\",\n  \"hire_date\": \"2026-01-05\",\n  \"roles\": []\n}", "options": { "raw": { "language": "json" } } },
+            "url": { "raw": "{{baseUrl}}/api/v1/admin/users", "host": ["{{baseUrl}}"], "path": ["api", "v1", "admin", "users"] },
+            "description": "Creates the employee record and the login in one step. `username`: 3 to 50 lowercase letters, digits, `.`, `-` or `_`. `password`: 8 to 72 characters. `hire_date` (YYYY-MM-DD) defaults to today; `roles` (group codes, not `super_admin`) defaults to none.\n\n- **201**: the user's access (as in Get user access).\n- **400**: a field is missing or invalid.\n- **409**: the username or employee number is already used.\n\nUsers can't be deleted (other rows refer to them); they are deactivated with Update user. So a second run of this request gets 409, and the test script then finds the existing `postman_user` and saves its id in `newUserId`."
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 201, or 409 if an earlier run created it', () => pm.expect(pm.response.code).to.be.oneOf([201, 409]));",
+            "if (pm.response.code === 201) {",
+            "  const user = pm.response.json();",
+            "  pm.environment.set('newUserId', user.id);",
+            "  pm.test('does not return the password', () => pm.expect(pm.response.text()).to.not.include('postman-pass-1'));",
+            "} else {",
+            "  pm.sendRequest({",
+            "    url: pm.environment.get('baseUrl') + '/api/v1/admin/users',",
+            "    header: { Authorization: 'Bearer ' + pm.environment.get('accessToken') },",
+            "  }, (err, res) => {",
+            "    const user = res.json().users.find(u => u.username === 'postman_user');",
+            "    pm.test('existing postman_user found', () => pm.expect(user).to.be.an('object'));",
+            "    if (user) pm.environment.set('newUserId', user.id);",
+            "  });",
+            "}"
+          ] } }]
+        },
+        {
+          "name": "Update user",
+          "request": {
+            "method": "PUT",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"username\": \"postman_user\",\n  \"full_name\": \"Postman User (test)\",\n  \"login_active\": false\n}", "options": { "raw": { "language": "json" } } },
+            "url": { "raw": "{{baseUrl}}/api/v1/admin/users/{{newUserId}}", "host": ["{{baseUrl}}"], "path": ["api", "v1", "admin", "users", "{{newUserId}}"] },
+            "description": "Changes the username, the full name (stored on the employee record) and whether the login is active. All three fields are required. A deactivated user can't log in or refresh.\n\n- **200**: the user's access.\n- **400**: invalid field, or turning off your own login.\n- **404**: no such user.\n- **409**: the username is already taken.\n\nThis run leaves `postman_user` deactivated."
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 200', () => pm.response.to.have.status(200));",
+            "pm.test('saved', () => {",
+            "  const u = pm.response.json();",
+            "  pm.expect(u.full_name).to.eql('Postman User (test)');",
+            "  pm.expect(u.login_active).to.be.false;",
+            "  pm.expect(u.is_active).to.be.false;",
+            "});"
+          ] } }]
+        },
+        {
+          "name": "Update user - deactivate yourself",
+          "request": {
+            "method": "PUT",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"username\": \"{{username}}\",\n  \"full_name\": \"Anything\",\n  \"login_active\": false\n}", "options": { "raw": { "language": "json" } } },
+            "url": { "raw": "{{baseUrl}}/api/v1/admin/users/{{userId}}", "host": ["{{baseUrl}}"], "path": ["api", "v1", "admin", "users", "{{userId}}"] },
+            "description": "Expect 400: a super admin can't turn off their own login (so the last one can't lock everyone out). Nothing is changed."
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 400', () => pm.response.to.have.status(400));"
+          ] } }]
+        },
+        {
+          "name": "Set user password",
+          "request": {
+            "method": "PUT",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"password\": \"postman-pass-2\"\n}", "options": { "raw": { "language": "json" } } },
+            "url": { "raw": "{{baseUrl}}/api/v1/admin/users/{{newUserId}}/password", "host": ["{{baseUrl}}"], "path": ["api", "v1", "admin", "users", "{{newUserId}}", "password"] },
+            "description": "Sets a new password (8 to 72 characters) and logs the user out on every device: their sessions are revoked, so Refresh fails for them. Access tokens already issued work until they expire (at most 15 minutes).\n\n- **204**\n- **400**: password too short or too long.\n- **404**: no such user."
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 204', () => pm.response.to.have.status(204));"
+          ] } }]
         }
       ]
     }

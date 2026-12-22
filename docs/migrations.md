@@ -1,6 +1,6 @@
 # Database migrations: reference
 
-Describes every file in `migrations/` as of version **00024**.
+Describes every file in `migrations/` as of version **00027**.
 Database: PostgreSQL 16. Migration tool: [goose](https://github.com/pressly/goose).
 Update this document whenever you add a migration.
 
@@ -23,7 +23,7 @@ Update this document whenever you add a migration.
 | Schema | Purpose | Objects |
 |---|---|---|
 | `org` | Company structure: outlets, jobs, people | outlets, positions, employees, employee_assignments, view employee_current_assignment |
-| `auth` | Login and permissions | roles, users, user_roles, sessions |
+| `auth` | Login and permissions | roles, users, user_roles, sessions, permissions, role_permissions, user_permissions |
 | `inventory` | What is stocked, how it is made, how it moves | units, item_categories, suppliers, items, recipes, recipe_lines, stock_movements |
 | `sales` | POS and customers | tax_rates, customers, sales, sale_lines, payments, refunds, refund_lines |
 | `public` | PostgreSQL default | extension btree_gist, goose_db_version |
@@ -56,6 +56,9 @@ Update this document whenever you add a migration.
 | 00022 | `00022_create_sessions.sql` | auth | `sessions` | 00007 |
 | 00023 | `00023_create_refunds.sql` | sales | `refunds` | 00007, 00018 |
 | 00024 | `00024_create_refund_lines.sql` | sales | `refund_lines` | 00019, 00023 |
+| 00025 | `00025_create_permissions.sql` | auth | `permissions` | 00002 |
+| 00026 | `00026_create_role_permissions.sql` | auth | `role_permissions` | 00006, 00007, 00025 |
+| 00027 | `00027_create_user_permissions.sql` | auth | `user_permissions` | 00007, 00025 |
 
 `goose down` reverses them in the opposite order. Every Down step drops only what its Up step created.
 
@@ -70,6 +73,10 @@ erDiagram
     users ||--o{ user_roles : "has"
     roles ||--o{ user_roles : "granted to"
     users ||--o{ sessions : "logged in via"
+    roles ||--o{ role_permissions : "allows"
+    permissions ||--o{ role_permissions : "granted to role"
+    users ||--o{ user_permissions : "overridden for"
+    permissions ||--o{ user_permissions : "granted to user"
     item_categories ||--o{ items : "groups"
     units ||--o{ items : "base unit of"
     items ||--o{ recipes : "is output of"
@@ -147,7 +154,7 @@ People employed by the bakery. Current job and outlet are **not** stored here; s
 
 ## 00006 · `auth.roles`
 
-Software permission roles, e.g. `owner`, `manager`, `cashier`, `baker`, `accountant`.
+Software permission roles, e.g. `owner`, `manager`, `cashier`, `baker`, `accountant`. The app shows them as **Groups**. What each role may do is in `auth.role_permissions` (00026). The code `super_admin` is reserved for the root user: the backend lets it do everything without any `role_permissions` rows, only it may manage roles and permissions, and only `cmd/seed` grants it (the API must refuse to).
 
 | Column | Type | Rules |
 |---|---|---|
@@ -393,7 +400,7 @@ Index: `idx_payments_sale (sale_id)`.
 
 ## 00021 · `auth.user_roles`
 
-Which roles each user holds. Permissions are the combination of all of a user's roles. Roles apply to all outlets.
+Which roles each user holds. A user gets the permissions of all their roles combined, minus or plus their own overrides in `auth.user_permissions` (00027). Roles apply to all outlets.
 
 | Column | Type | Rules |
 |---|---|---|
@@ -475,6 +482,66 @@ Which sale lines a refund covers and how many of each.
 Unique: `(refund_id, sale_line_id)`. Index: `idx_refund_lines_sale_line (sale_line_id)`.
 
 The backend checks that, per sale line, the quantity in refunds that are not `rejected` or `cancelled` doesn't exceed `sale_lines.qty`. To stop two concurrent requests from both passing that check, lock the sale first (`SELECT ... FROM sales.sales WHERE id = $1 FOR UPDATE`) in the same transaction.
+
+## 00025 · `auth.permissions`
+
+Catalog of everything that can be granted: one row per resource and action, e.g. `outlets` + `create`. The resource names come from the Go code that checks them, so `cmd/seed` inserts these rows from `auth.Resources` × `auth.Actions` in Go; there is no admin screen for adding them. Managing permissions is not a row here: it belongs only to the `super_admin` role (which may also do everything else), so no role or user override can grant it.
+
+| Column | Type | Rules |
+|---|---|---|
+| id | bigint | PK, identity |
+| resource | text | required; e.g. `outlets`, `positions`, `employees` |
+| action | text | required; one of `create`, `read`, `update`, `delete` |
+| description | text | shown in the admin screen |
+
+Unique: `(resource, action)`, which also indexes lookups by resource.
+
+## 00026 · `auth.role_permissions`
+
+Permissions of each role (Group). A row means allowed; no row means not allowed.
+
+| Column | Type | Rules |
+|---|---|---|
+| role_id | bigint | required, FK → `auth.roles(id)`; a role with permissions can't be deleted |
+| permission_id | bigint | required, FK → `auth.permissions(id)` |
+| granted_by | bigint | FK → `auth.users(id)` |
+| granted_at | timestamptz | required, default `now()` |
+
+Primary key: `(role_id, permission_id)`. Index: `idx_role_permissions_permission (permission_id)`.
+
+## 00027 · `auth.user_permissions`
+
+Per-user overrides of what the user's roles give. `allow` adds a permission (Lucky is in `staff` but may also create outlets); `deny` removes one (Lucky is in `manager` but may not delete outlets). No row means "use the roles".
+
+| Column | Type | Rules |
+|---|---|---|
+| user_id | bigint | required, FK → `auth.users(id)` |
+| permission_id | bigint | required, FK → `auth.permissions(id)` |
+| effect | text | required; one of `allow`, `deny` |
+| granted_by | bigint | FK → `auth.users(id)` |
+| granted_at | timestamptz | required, default `now()` |
+
+Primary key: `(user_id, permission_id)`, so a user has at most one override per permission. Index: `idx_user_permissions_permission (permission_id)`.
+
+How the backend decides whether a user may do `resource` + `action` (default is no):
+
+0. A user with the `super_admin` role may do everything.
+1. If the user has a row in `user_permissions` for it, its `effect` decides.
+2. Otherwise, allowed if any of the user's roles has it in `role_permissions`.
+3. Otherwise, denied.
+
+At login and refresh the backend reads the whole list for the user with this query (`Repository.PermissionCodes`) and puts it in the access token, so a change applies at the user's next refresh (at most 15 minutes):
+
+```sql
+SELECT p.resource, p.action
+FROM auth.permissions p
+LEFT JOIN auth.user_permissions up ON up.permission_id = p.id AND up.user_id = $1
+WHERE up.effect = 'allow'
+   OR (up.effect IS NULL AND EXISTS (
+        SELECT 1 FROM auth.role_permissions rp
+        JOIN auth.user_roles ur ON ur.role_id = rp.role_id
+        WHERE ur.user_id = $1 AND rp.permission_id = p.id));
+```
 
 ---
 

@@ -1,5 +1,7 @@
-// Package auth handles login, token refresh, logout and the JWT middleware.
-// Tables: auth.users, auth.user_roles, auth.roles, auth.sessions.
+// Package auth handles login, token refresh, logout, the JWT middleware and
+// permission checks.
+// Tables: auth.users, auth.user_roles, auth.roles, auth.sessions,
+// auth.permissions, auth.role_permissions, auth.user_permissions.
 package auth
 
 import "time"
@@ -42,10 +44,13 @@ type NewSession struct {
 	ExpiresAt time.Time
 }
 
-// UserInfo is the user as returned by the API.
+// UserInfo is the user as returned by the API. Permissions are the effective
+// ones, e.g. "outlets.create"; a super_admin may do everything even if the
+// list is empty.
 type UserInfo struct {
-	ID       int64    `json:"id"`
-	Username string   `json:"username"`
-	FullName string   `json:"full_name"`
-	Roles    []string `json:"roles"`
+	ID          int64    `json:"id"`
+	Username    string   `json:"username"`
+	FullName    string   `json:"full_name"`
+	Roles       []string `json:"roles"`
+	Permissions []string `json:"permissions"`
 }

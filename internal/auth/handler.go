@@ -69,7 +69,7 @@ func newTokenResponse(c *gin.Context, r TokenResult) tokenResponse {
 }
 
 // meResponse is UserInfo with request_id next to its fields:
-// {"id", "username", "full_name", "roles", "request_id"}.
+// {"id", "username", "full_name", "roles", "permissions", "request_id"}.
 type meResponse struct {
 	UserInfo
 	RequestID string `json:"request_id"`

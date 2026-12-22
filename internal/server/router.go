@@ -10,6 +10,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"bakery-golang/internal/access"
 	"bakery-golang/internal/apierror"
 	"bakery-golang/internal/auth"
 	"bakery-golang/internal/config"
@@ -22,6 +23,7 @@ type Deps struct {
 	DB     *pgxpool.Pool
 	Auth   *auth.Service
 	Tokens *auth.TokenManager
+	Access *access.Service
 }
 
 // NewRouter returns the HTTP handler for the whole API.
@@ -31,6 +33,7 @@ type Deps struct {
 //	POST /api/v1/auth/refresh
 //	POST /api/v1/auth/logout
 //	GET  /api/v1/auth/me         requires a Bearer token
+//	     /api/v1/admin/...       roles, permissions, user access (super_admin only)
 func NewRouter(d Deps) (*gin.Engine, error) {
 	r := gin.New()
 	// requestid first so the access log and recovery can use the ID. Recovery
@@ -54,8 +57,14 @@ func NewRouter(d Deps) (*gin.Engine, error) {
 		Secure: d.Config.CookieSecure,
 	}).RegisterRoutes(authGroup, requireAuth)
 
-	// Later, e.g.:
-	//   sales := api.Group("/sales", requireAuth, auth.RequireRole("cashier", "manager"))
+	// Roles (Groups), permissions and user access: super admins only.
+	admin := api.Group("/admin", requireAuth, auth.RequireSuperAdmin())
+	access.NewHandler(d.Access).RegisterRoutes(admin)
+
+	// Later, one permission check per route (super_admin always passes), e.g.:
+	//   outlets := api.Group("/outlets", requireAuth)
+	//   outlets.GET("", auth.RequirePermission("outlets", auth.ActionRead), ...)
+	//   outlets.POST("", auth.RequirePermission("outlets", auth.ActionCreate), ...)
 
 	return r, nil
 }

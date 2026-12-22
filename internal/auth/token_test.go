@@ -13,7 +13,10 @@ func TestTokenRoundTrip(t *testing.T) {
 	m := NewTokenManager(testSecret, 15*time.Minute)
 	now := time.Now()
 
-	token, exp, err := m.Issue(42, 7, []string{"cashier", "manager"}, now)
+	token, exp, err := m.Issue(42, 7, Grants{
+		Roles:       []string{"cashier", "manager"},
+		Permissions: []string{"outlets.read"},
+	}, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -34,13 +37,16 @@ func TestTokenRoundTrip(t *testing.T) {
 	if len(claims.Roles) != 2 || claims.Roles[0] != "cashier" || claims.Roles[1] != "manager" {
 		t.Errorf("roles = %v", claims.Roles)
 	}
+	if len(claims.Permissions) != 1 || claims.Permissions[0] != "outlets.read" {
+		t.Errorf("permissions = %v", claims.Permissions)
+	}
 }
 
 func TestTokenRejected(t *testing.T) {
 	m := NewTokenManager(testSecret, 15*time.Minute)
 
-	expired, _, _ := m.Issue(1, 1, nil, time.Now().Add(-time.Hour))
-	otherKey, _, _ := NewTokenManager([]byte("another-secret-that-is-32-bytes-long!"), time.Minute).Issue(1, 1, nil, time.Now())
+	expired, _, _ := m.Issue(1, 1, Grants{}, time.Now().Add(-time.Hour))
+	otherKey, _, _ := NewTokenManager([]byte("another-secret-that-is-32-bytes-long!"), time.Minute).Issue(1, 1, Grants{}, time.Now())
 	none, _ := jwt.NewWithClaims(jwt.SigningMethodNone, jwt.RegisteredClaims{
 		Issuer: tokenIssuer, Subject: "1", ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour)),
 	}).SignedString(jwt.UnsafeAllowNoneSignatureType)

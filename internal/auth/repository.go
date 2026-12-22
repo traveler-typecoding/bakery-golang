@@ -72,6 +72,36 @@ func (r *Repository) RoleCodes(ctx context.Context, userID int64) ([]string, err
 	return codes, nil
 }
 
+// PermissionCodes returns the user's effective permissions, e.g.
+// ["outlets.create", "outlets.read"]. A row in auth.user_permissions decides
+// for its permission (allow or deny); otherwise a permission is allowed if any
+// of the user's roles has it in auth.role_permissions.
+func (r *Repository) PermissionCodes(ctx context.Context, userID int64) ([]string, error) {
+	rows, err := r.db.Query(ctx, `
+		SELECT p.resource || '.' || p.action
+		FROM auth.permissions p
+		LEFT JOIN auth.user_permissions up
+		       ON up.permission_id = p.id AND up.user_id = $1
+		WHERE up.effect = 'allow'
+		   OR (up.effect IS NULL AND EXISTS (
+		        SELECT 1
+		        FROM auth.role_permissions rp
+		        JOIN auth.user_roles ur ON ur.role_id = rp.role_id
+		        WHERE ur.user_id = $1 AND rp.permission_id = p.id))
+		ORDER BY p.resource, p.action`, userID)
+	if err != nil {
+		return nil, fmt.Errorf("list permissions: %w", err)
+	}
+	codes, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("list permissions: %w", err)
+	}
+	if codes == nil {
+		codes = []string{} // JSON [] instead of null
+	}
+	return codes, nil
+}
+
 func (r *Repository) UpdateLastLogin(ctx context.Context, userID int64) error {
 	_, err := r.db.Exec(ctx, `UPDATE auth.users SET last_login_at = now() WHERE id = $1`, userID)
 	if err != nil {

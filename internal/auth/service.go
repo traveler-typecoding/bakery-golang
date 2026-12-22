@@ -68,7 +68,7 @@ func (s *Service) Login(ctx context.Context, username, password string, client C
 		return LoginResult{}, ErrInvalidCredentials
 	}
 
-	roles, err := s.repo.RoleCodes(ctx, u.ID)
+	grants, err := s.grants(ctx, u.ID)
 	if err != nil {
 		return LoginResult{}, err
 	}
@@ -87,7 +87,7 @@ func (s *Service) Login(ctx context.Context, username, password string, client C
 		return LoginResult{}, err
 	}
 
-	access, err := s.issueAccess(u.ID, sessionID, roles, now)
+	access, err := s.issueAccess(u.ID, sessionID, grants, now)
 	if err != nil {
 		return LoginResult{}, err
 	}
@@ -96,14 +96,14 @@ func (s *Service) Login(ctx context.Context, username, password string, client C
 	}
 
 	return LoginResult{
-		TokenResult:      TokenResult{Access: access, User: userInfo(u, roles)},
+		TokenResult:      TokenResult{Access: access, User: userInfo(u, grants)},
 		RefreshToken:     refreshToken,
 		RefreshExpiresAt: refreshExpiresAt,
 	}, nil
 }
 
-// Refresh issues a new access token for a valid session. Roles are re-read,
-// so role changes take effect at the next refresh.
+// Refresh issues a new access token for a valid session. Roles and
+// permissions are re-read, so changes take effect at the next refresh.
 func (s *Service) Refresh(ctx context.Context, refreshToken string) (TokenResult, error) {
 	if refreshToken == "" {
 		return TokenResult{}, ErrInvalidSession
@@ -120,15 +120,15 @@ func (s *Service) Refresh(ctx context.Context, refreshToken string) (TokenResult
 		return TokenResult{}, ErrInvalidSession
 	}
 
-	u, roles, err := s.activeUser(ctx, sess.UserID)
+	u, grants, err := s.activeUser(ctx, sess.UserID)
 	if err != nil {
 		return TokenResult{}, err
 	}
-	access, err := s.issueAccess(u.ID, sess.ID, roles, now)
+	access, err := s.issueAccess(u.ID, sess.ID, grants, now)
 	if err != nil {
 		return TokenResult{}, err
 	}
-	return TokenResult{Access: access, User: userInfo(u, roles)}, nil
+	return TokenResult{Access: access, User: userInfo(u, grants)}, nil
 }
 
 // Logout revokes the session. An empty or unknown token is not an error.
@@ -141,41 +141,60 @@ func (s *Service) Logout(ctx context.Context, refreshToken string) error {
 
 // Me returns the current user with fresh data from the database.
 func (s *Service) Me(ctx context.Context, userID int64) (UserInfo, error) {
-	u, roles, err := s.activeUser(ctx, userID)
+	u, grants, err := s.activeUser(ctx, userID)
 	if err != nil {
 		return UserInfo{}, err
 	}
-	return userInfo(u, roles), nil
+	return userInfo(u, grants), nil
 }
 
-// activeUser loads a user and their roles; ErrInvalidSession if the user is
+// activeUser loads a user and their grants; ErrInvalidSession if the user is
 // gone or deactivated.
-func (s *Service) activeUser(ctx context.Context, userID int64) (User, []string, error) {
+func (s *Service) activeUser(ctx context.Context, userID int64) (User, Grants, error) {
 	u, err := s.repo.FindUserByID(ctx, userID)
 	if errors.Is(err, ErrNotFound) {
-		return User{}, nil, ErrInvalidSession
+		return User{}, Grants{}, ErrInvalidSession
 	}
 	if err != nil {
-		return User{}, nil, err
+		return User{}, Grants{}, err
 	}
 	if !u.CanLogIn() {
-		return User{}, nil, ErrInvalidSession
+		return User{}, Grants{}, ErrInvalidSession
 	}
-	roles, err := s.repo.RoleCodes(ctx, u.ID)
+	grants, err := s.grants(ctx, u.ID)
 	if err != nil {
-		return User{}, nil, err
+		return User{}, Grants{}, err
 	}
-	return u, roles, nil
+	return u, grants, nil
 }
 
-func (s *Service) issueAccess(userID, sessionID int64, roles []string, now time.Time) (AccessToken, error) {
-	token, expiresAt, err := s.tokens.Issue(userID, sessionID, roles, now)
+// grants reads the user's roles and effective permissions.
+func (s *Service) grants(ctx context.Context, userID int64) (Grants, error) {
+	roles, err := s.repo.RoleCodes(ctx, userID)
+	if err != nil {
+		return Grants{}, err
+	}
+	perms, err := s.repo.PermissionCodes(ctx, userID)
+	if err != nil {
+		return Grants{}, err
+	}
+	return Grants{Roles: roles, Permissions: perms}, nil
+}
+
+func (s *Service) issueAccess(userID, sessionID int64, g Grants, now time.Time) (AccessToken, error) {
+	token, expiresAt, err := s.tokens.Issue(userID, sessionID, g, now)
 	if err != nil {
 		return AccessToken{}, err
 	}
 	return AccessToken{Token: token, ExpiresAt: expiresAt}, nil
 }
 
-func userInfo(u User, roles []string) UserInfo {
-	return UserInfo{ID: u.ID, Username: u.Username, FullName: u.FullName, Roles: roles}
+func userInfo(u User, g Grants) UserInfo {
+	return UserInfo{
+		ID:          u.ID,
+		Username:    u.Username,
+		FullName:    u.FullName,
+		Roles:       g.Roles,
+		Permissions: g.Permissions,
+	}
 }

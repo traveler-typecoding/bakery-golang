@@ -12,18 +12,20 @@ migrations. Orchestrated by the `bakery-infra` repo.
 ├── go.mod                    # module bakery-golang
 ├── cmd/
 │   ├── server/main.go        # starts the API (Gin)
-│   └── seed/main.go          # creates the first owner login
+│   └── seed/main.go          # permission list + a login with a role (first super admin)
 ├── internal/
 │   ├── config/               # settings from environment variables / .env
 │   ├── database/             # PostgreSQL pool (pgx)
 │   ├── server/router.go      # every route, grouped under /api/v1
+│   ├── access/               # super admin API: roles, permissions, user access
 │   └── auth/                 # login, refresh, logout, JWT middleware
 │       ├── handler.go        #   HTTP: read request, write JSON
 │       ├── service.go        #   rules: password check, sessions, tokens
-│       ├── repository.go     #   SQL on auth.users / user_roles / sessions
+│       ├── repository.go     #   SQL on auth.users / roles / permissions / sessions
 │       ├── token.go          #   JWT sign/verify, refresh token hash
 │       ├── password.go       #   bcrypt
-│       └── middleware.go     #   RequireAuth, RequireRole
+│       ├── permission.go     #   super_admin, actions, resource list
+│       └── middleware.go     #   RequireAuth, RequirePermission, RequireRole, RequireSuperAdmin
 ├── migrations/               # goose SQL migrations (Up + Down in one file)
 └── docs/migrations.md        # reference of every table and column
 ```
@@ -40,11 +42,12 @@ Code under `internal/` can only be imported by this module.
 | POST | `/api/v1/auth/login` | body `{"username","password"}` | `200` access token + user; sets `refresh_token` cookie |
 | POST | `/api/v1/auth/refresh` | `refresh_token` cookie | `200` new access token + user |
 | POST | `/api/v1/auth/logout` | `refresh_token` cookie | `204`; session revoked, cookie cleared |
-| GET | `/api/v1/auth/me` | `Authorization: Bearer <access token>` | `200` current user and roles |
+| GET | `/api/v1/auth/me` | `Authorization: Bearer <access token>` | `200` current user, roles and permissions |
 
 - **Access token:** JWT (HS256), valid 15 minutes (`ACCESS_TOKEN_TTL`). Claims:
-  `sub` user id, `sid` session id, `roles`. Checked by `auth.RequireAuth`
-  without a database call. Keep it in memory in the frontend, not in localStorage.
+  `sub` user id, `sid` session id, `roles`, `perms` (effective permissions such
+  as `outlets.create`). Checked by `auth.RequireAuth` without a database call.
+  Keep it in memory in the frontend, not in localStorage.
 - **Refresh token:** random string in an HttpOnly, SameSite=Strict cookie
   limited to `/api/v1/auth`, valid 7 days from login (`REFRESH_TOKEN_TTL`).
   Only its SHA-256 hash is stored, in `auth.sessions`. It is not renewed on
@@ -53,9 +56,58 @@ Code under `internal/` can only be imported by this module.
   access token that was already issued keeps working until it expires (at
   most 15 minutes).
 - **Deactivating** a user (`auth.users.is_active` or `org.employees.is_active`)
-  blocks login and refresh. Role changes apply at the next refresh.
-- Protect a route group with roles:
-  `api.Group("/sales", requireAuth, auth.RequireRole("cashier", "manager"))`.
+  blocks login and refresh. Role and permission changes apply at the next refresh.
+
+### Permissions
+
+- A user's permissions are those of all their roles (shown as Groups),
+  changed by their own `allow`/`deny` rows in `auth.user_permissions`.
+  Tables and rules: [docs/migrations.md](docs/migrations.md) (00025 to 00027).
+- `super_admin` is the root role: it passes every check, and only it may
+  manage permissions (`auth.RequireSuperAdmin()`). Only `cmd/seed` grants it.
+- Protect each route with a permission:
+  `outlets.POST("", auth.RequirePermission("outlets", auth.ActionCreate), h.create)`.
+  In a handler, `id.Can("outlets", auth.ActionDelete)` gives the same answer.
+- New resource: add it to `auth.Resources` in `internal/auth/permission.go`,
+  then run `cmd/seed` again to insert its create/read/update/delete rows.
+
+### Admin API (super_admin only)
+
+Managed in `internal/access`. Roles are called Groups in the app; the API
+uses `roles`, the same word as the login response and the token. Permissions
+and roles in request bodies are codes (`outlets.read`, `staff`), not ids.
+
+| Method | Path | Body | Result |
+|---|---|---|---|
+| GET | `/api/v1/admin/permissions` | | `200 {"permissions": [{code, resource, action, description}]}` |
+| GET | `/api/v1/admin/roles` | | `200 {"roles": [{id, code, name, built_in, user_count, permissions}]}` |
+| POST | `/api/v1/admin/roles` | `{"code": "staff", "name": "Staff"}` | `201` role; `409` code exists |
+| GET | `/api/v1/admin/roles/:id` | | `200` role |
+| PUT | `/api/v1/admin/roles/:id` | `{"name": "Store Staff"}` | `200` role (the code can't change) |
+| PUT | `/api/v1/admin/roles/:id/permissions` | `{"permissions": ["outlets.read"]}` | `200` role |
+| DELETE | `/api/v1/admin/roles/:id` | | `204`; `409` while users hold it |
+| GET | `/api/v1/admin/users` | | `200 {"users": [{id, username, full_name, employee_no, hire_date, is_active, login_active, employee_active, roles}]}` |
+| POST | `/api/v1/admin/users` | `{"username", "password", "full_name", "employee_no", "hire_date"?, "roles"?}` | `201` user access; creates the employee record and the login; `409` username or employee number used |
+| GET | `/api/v1/admin/users/:id` | | `200` user access: user + `is_super_admin`, `overrides`, `permissions` (effective) |
+| PUT | `/api/v1/admin/users/:id` | `{"username", "full_name", "login_active"}` | `200` user access; `400` for turning off your own login |
+| PUT | `/api/v1/admin/users/:id/password` | `{"password"}` | `204`; the user's sessions are revoked (logged out everywhere) |
+| PUT | `/api/v1/admin/users/:id/roles` | `{"roles": ["staff"]}` | `200` user access |
+| PUT | `/api/v1/admin/users/:id/permissions` | `{"overrides": [{"permission": "outlets.create", "effect": "allow"}]}` | `200` user access |
+
+- The `PUT .../permissions` and `PUT .../roles` calls replace the whole list.
+  `[]` clears it; a missing field is a `400`, so a bad request can't wipe it.
+- The `super_admin` role (`built_in: true`) can't be renamed, given
+  permissions or deleted (`409`). It can't be given or taken away through
+  `PUT /users/:id/roles` either: asking for it is a `400`, and a user who
+  has it keeps it. Only `cmd/seed` grants it.
+- Usernames are 3 to 50 lowercase letters, digits, `.`, `-` or `_`;
+  passwords 8 to 72 characters (the same rule as `cmd/seed`). Users aren't
+  deleted, because sales and other rows refer to them; turn their login off
+  instead. `is_active` (can log in) needs both `login_active` and the
+  employee record's `employee_active`.
+- Unknown permission or role codes are a `400` that lists them. Other errors
+  are `404` (no such role or user) and `403` for callers who aren't super admins.
+- Changes reach the user's access token at their next refresh (at most 15 minutes).
 
 Try it (backend on port 8080, `-c`/`-b` keep the cookie between calls):
 
@@ -73,12 +125,14 @@ Send button). In the browser, find it under DevTools → Application → Cookies
 
 Import both files from [`postman/`](postman/):
 
-- `bakery-api.postman_collection.json`: Health, Auth (Login, Me, Refresh,
-  Logout) and negative cases, with test scripts. Login and Refresh save the
-  access token in `accessToken`; the other requests send it as a Bearer token.
+- `bakery-api.postman_collection.json`: Health, Auth (Login, Me, Refresh),
+  Logout), negative cases, and Admin (roles, permissions, user access; needs a
+  `super_admin` login and logs in again by itself after Logout), with test
+  scripts. Login and Refresh save the access token in `accessToken`; the other
+  requests send it as a Bearer token.
 - `bakery-local.postman_environment.json`: `baseUrl` (`http://localhost:8080`,
   or `http://localhost:4200` to go through nginx), `username` (`owner`),
-  `password`, `accessToken`.
+  `password`, `accessToken`, and `roleId`/`userId` (set by the Admin requests).
 
 Select the **Bakery Local** environment and set the *current value* of
 `password` (current values stay on your machine; don't put a real password in
@@ -87,19 +141,28 @@ When you add endpoints, add them to the collection too.
 
 ### First user
 
-There is no sign-up endpoint. Create the first owner with the seed command
-(it creates the `owner` role if missing, an employee, the user and the role
-grant, in one transaction):
+There is no sign-up endpoint. Create the first super admin with the seed
+command. One run does everything, in one transaction: it inserts any missing
+permission rows, creates the `super_admin` role if missing, creates the
+employee and the user, and gives the user the role.
 
 ```cmd
 :: from this repo, with DATABASE_URL in .env
-go run ./cmd/seed -username owner -name "Hans Kristian" -employee-no EMP-0001
+go run ./cmd/seed -username owner -name "Hans Kristian" -employee-no EMP-0001 -role super_admin
 
 :: or inside the dev container
-docker exec -it bakery-backend go run ./cmd/seed -username owner -name "Hans Kristian" -employee-no EMP-0001
+docker exec -it bakery-backend go run ./cmd/seed -username owner -name "Hans Kristian" -employee-no EMP-0001 -role super_admin
 ```
 
 It asks for the password twice (8 to 72 characters).
+
+- `-role` defaults to `super_admin`, so it can be left out for the first user.
+  It can also name any existing group, e.g. `-role staff` (create the group
+  on the Groups page first). Every flag needs its dash: `role super_admin`
+  without it is rejected.
+- For an existing username, only `-username` and `-role` are needed and no
+  password is asked. That gives the user the role (keeping their other roles)
+  and inserts the permission rows of resources added since the last run.
 
 ## Configuration
 
@@ -134,7 +197,7 @@ docker compose up -d postgres
 :: then from this repo
 goose up             :: apply pending migrations
 go run ./cmd/server  :: http://localhost:8080/health  (also checks the database)
-go run ./cmd/seed -username owner -name "Hans Kristian" -employee-no EMP-0001   :: once, on an empty database
+go run ./cmd/seed -username owner -name "Hans Kristian" -employee-no EMP-0001 -role super_admin   :: once, on an empty database
 ```
 
 Port 8080 must be free, so stop the compose backend first if it is running
@@ -178,7 +241,7 @@ Tables are grouped into PostgreSQL schemas by business area (created in
 | Schema | Tables |
 |---|---|
 | `org` | outlets, positions, employees, employee_assignments (+ view employee_current_assignment) |
-| `auth` | roles, users, user_roles, sessions |
+| `auth` | roles, users, user_roles, sessions, permissions, role_permissions, user_permissions |
 | `inventory` | units, item_categories, suppliers, items, recipes, recipe_lines, stock_movements |
 | `sales` | tax_rates, customers, sales, sale_lines, payments |
 

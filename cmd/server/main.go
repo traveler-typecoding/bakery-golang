@@ -12,6 +12,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"bakery-golang/internal/access"
 	"bakery-golang/internal/auth"
 	"bakery-golang/internal/config"
 	"bakery-golang/internal/database"
@@ -49,13 +50,16 @@ func run() error {
 	defer db.Close()
 
 	tokens := auth.NewTokenManager(cfg.JWTSecret, cfg.AccessTokenTTL)
-	authService := auth.NewService(auth.NewRepository(db), tokens, cfg.RefreshTokenTTL)
+	authRepo := auth.NewRepository(db)
+	authService := auth.NewService(authRepo, tokens, cfg.RefreshTokenTTL)
+	accessService := access.NewService(access.NewRepository(db), authRepo)
 
 	router, err := server.NewRouter(server.Deps{
 		Config: cfg,
 		DB:     db,
 		Auth:   authService,
 		Tokens: tokens,
+		Access: accessService,
 	})
 	if err != nil {
 		return err

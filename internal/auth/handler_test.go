@@ -15,7 +15,7 @@ import (
 // The success bodies carry request_id next to their usual fields.
 func TestSuccessBodiesIncludeRequestID(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	user := UserInfo{ID: 7, Username: "owner", FullName: "Owner", Roles: []string{"owner"}}
+	user := UserInfo{ID: 7, Username: "owner", FullName: "Owner", Roles: []string{"owner"}, Permissions: []string{"outlets.read"}}
 
 	r := gin.New()
 	r.Use(requestid.Middleware())
@@ -34,7 +34,7 @@ func TestSuccessBodiesIncludeRequestID(t *testing.T) {
 		keys []string
 	}{
 		{"/token", []string{"access_token", "token_type", "expires_in", "user", "request_id"}},
-		{"/me", []string{"id", "username", "full_name", "roles", "request_id"}},
+		{"/me", []string{"id", "username", "full_name", "roles", "permissions", "request_id"}},
 	} {
 		t.Run(tc.path, func(t *testing.T) {
 			w := httptest.NewRecorder()

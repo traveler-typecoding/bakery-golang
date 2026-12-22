@@ -15,8 +15,9 @@ const tokenIssuer = "bakery"
 
 // Claims is the payload of an access token.
 type Claims struct {
-	SessionID int64    `json:"sid"`
-	Roles     []string `json:"roles"`
+	SessionID   int64    `json:"sid"`
+	Roles       []string `json:"roles"`
+	Permissions []string `json:"perms"` // effective permissions, e.g. "outlets.create"
 	jwt.RegisteredClaims
 }
 
@@ -36,11 +37,12 @@ func NewTokenManager(secret []byte, ttl time.Duration) *TokenManager {
 }
 
 // Issue signs an access token that expires ttl after now.
-func (m *TokenManager) Issue(userID, sessionID int64, roles []string, now time.Time) (string, time.Time, error) {
+func (m *TokenManager) Issue(userID, sessionID int64, g Grants, now time.Time) (string, time.Time, error) {
 	expiresAt := now.Add(m.ttl)
 	claims := Claims{
-		SessionID: sessionID,
-		Roles:     roles,
+		SessionID:   sessionID,
+		Roles:       g.Roles,
+		Permissions: g.Permissions,
 		RegisteredClaims: jwt.RegisteredClaims{
 			Issuer:    tokenIssuer,
 			Subject:   strconv.FormatInt(userID, 10),
