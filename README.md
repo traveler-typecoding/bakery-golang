@@ -60,8 +60,7 @@ Code under `internal/` can only be imported by this module.
 
 ### Permissions
 
-- A user's permissions are those of all their roles (shown as Groups),
-  changed by their own `allow`/`deny` rows in `auth.user_permissions`.
+- A user's permissions are those of all their roles, changed by their own `allow`/`deny` rows in `auth.user_permissions`.
   Tables and rules: [docs/migrations.md](docs/migrations.md) (00025 to 00027).
 - `super_admin` is the root role: it passes every check, and only it may
   manage permissions (`auth.RequireSuperAdmin()`). Only `cmd/seed` grants it.
@@ -73,9 +72,9 @@ Code under `internal/` can only be imported by this module.
 
 ### Admin API (super_admin only)
 
-Managed in `internal/access`. Roles are called Groups in the app; the API
-uses `roles`, the same word as the login response and the token. Permissions
-and roles in request bodies are codes (`outlets.read`, `staff`), not ids.
+Managed in `internal/access`. The app, the API, the login response and the
+token all use the word **role**. Permissions and roles in request bodies are
+codes (`outlets.read`, `staff`), not ids.
 
 | Method | Path | Body | Result |
 |---|---|---|---|
@@ -157,8 +156,8 @@ docker exec -it bakery-backend go run ./cmd/seed -username owner -name "Hans Kri
 It asks for the password twice (8 to 72 characters).
 
 - `-role` defaults to `super_admin`, so it can be left out for the first user.
-  It can also name any existing group, e.g. `-role staff` (create the group
-  on the Groups page first). Every flag needs its dash: `role super_admin`
+  It can also name any existing role, e.g. `-role staff` (create the role
+  on the Roles page first). Every flag needs its dash: `role super_admin`
   without it is rejected.
 - For an existing username, only `-username` and `-role` are needed and no
   password is asked. That gives the user the role (keeping their other roles)

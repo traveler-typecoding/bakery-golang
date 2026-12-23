@@ -74,7 +74,7 @@ func RequirePermission(resource, action string) gin.HandlerFunc {
 
 // RequireRole allows the request if the user holds any of the given roles.
 // Super admins always pass. Use it after RequireAuth. Prefer RequirePermission
-// for data access, so it can be changed per group and per user.
+// for data access, so it can be changed per role and per user.
 func RequireRole(codes ...string) gin.HandlerFunc {
 	return require(func(id Identity) bool { return id.IsSuperAdmin() || id.HasAnyRole(codes...) })
 }

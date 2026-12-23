@@ -1,6 +1,5 @@
 -- +goose Up
--- Permissions of each role (shown as a "Group" in the app), e.g. staff may
--- read outlets and employees. A row means "allowed"; no row means not allowed.
+-- Permissions of each role, e.g. staff may read outlets and employees. A row means "allowed"; no row means not allowed.
 -- A user gets every permission of every role they hold (auth.user_roles),
 -- unless auth.user_permissions (00027) overrides it for that user.
 -- No ON DELETE CASCADE: remove a role's permissions before deleting the role.

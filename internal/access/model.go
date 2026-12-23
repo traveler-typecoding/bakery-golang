@@ -1,5 +1,5 @@
-// Package access is the super admin API for roles (shown as Groups in the
-// app), the permissions each role grants, user accounts (create, edit,
+// Package access is the super admin API for roles, the permissions each
+// role grants, user accounts (create, edit,
 // password), which roles each user holds, and per-user allow/deny
 // overrides. Every route requires the super_admin role.
 // Changes reach a user's access token at their next refresh (at most 15 min).
@@ -22,7 +22,7 @@ type Permission struct {
 	Description string `json:"description"` // "" when not set
 }
 
-// Role is a role (Group) with what it grants.
+// Role is a role with what it grants.
 type Role struct {
 	ID          int64    `json:"id"`
 	Code        string   `json:"code"`

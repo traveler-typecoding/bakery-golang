@@ -154,7 +154,7 @@ People employed by the bakery. Current job and outlet are **not** stored here; s
 
 ## 00006 · `auth.roles`
 
-Software permission roles, e.g. `owner`, `manager`, `cashier`, `baker`, `accountant`. The app shows them as **Groups**. What each role may do is in `auth.role_permissions` (00026). The code `super_admin` is reserved for the root user: the backend lets it do everything without any `role_permissions` rows, only it may manage roles and permissions, and only `cmd/seed` grants it (the API must refuse to).
+Software permission roles, e.g. `owner`, `manager`, `cashier`, `baker`, `accountant`. What each role may do is in `auth.role_permissions` (00026). The code `super_admin` is reserved for the root user: the backend lets it do everything without any `role_permissions` rows, only it may manage roles and permissions, and only `cmd/seed` grants it (the API must refuse to).
 
 | Column | Type | Rules |
 |---|---|---|
@@ -498,7 +498,7 @@ Unique: `(resource, action)`, which also indexes lookups by resource.
 
 ## 00026 · `auth.role_permissions`
 
-Permissions of each role (Group). A row means allowed; no row means not allowed.
+Permissions of each role. A row means allowed; no row means not allowed.
 
 | Column | Type | Rules |
 |---|---|---|

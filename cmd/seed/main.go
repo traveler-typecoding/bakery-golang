@@ -13,8 +13,8 @@
 //
 //	go run ./cmd/seed -username owner -name "Hans Kristian" -employee-no EMP-0001 -role super_admin
 //
-// -role can name any existing role (group), e.g. -role staff; create it on
-// the Groups page first. Only super_admin is created here if missing.
+// -role can name any existing role, e.g. -role staff; create it on the
+// Roles page first. Only super_admin is created here if missing.
 // For an existing username only -username (and -role) is needed and no
 // password is asked, e.g. to promote a user or to insert the permission rows
 // of a new resource.
@@ -54,7 +54,7 @@ func run() error {
 	fullName := flag.String("name", "", "employee full name (required for a new user)")
 	employeeNo := flag.String("employee-no", "", "employee number, e.g. EMP-0001 (required for a new user)")
 	hireDate := flag.String("hire-date", time.Now().Format(time.DateOnly), "hire date, YYYY-MM-DD")
-	role := flag.String("role", auth.RoleSuperAdmin, "role (group) code to give the user, e.g. super_admin or staff")
+	role := flag.String("role", auth.RoleSuperAdmin, "role code to give the user, e.g. super_admin or staff")
 	flag.Parse()
 
 	// flag stops at the first word that isn't a flag, so "role super_admin"
@@ -98,7 +98,7 @@ func run() error {
 	}
 
 	// Check the role before asking for a password. super_admin is created by
-	// seed() if missing; other roles must exist (Groups page).
+	// seed() if missing; other roles must exist (Roles page).
 	if *role != auth.RoleSuperAdmin {
 		var roleExists bool
 		if err := db.QueryRow(ctx,
@@ -107,7 +107,7 @@ func run() error {
 			return fmt.Errorf("check role: %w", err)
 		}
 		if !roleExists {
-			return fmt.Errorf("role %q doesn't exist: create it on the Groups page first, or use -role %s", *role, auth.RoleSuperAdmin)
+			return fmt.Errorf("role %q doesn't exist: create it on the Roles page first, or use -role %s", *role, auth.RoleSuperAdmin)
 		}
 	}
 

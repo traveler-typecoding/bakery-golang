@@ -57,7 +57,7 @@ func NewRouter(d Deps) (*gin.Engine, error) {
 		Secure: d.Config.CookieSecure,
 	}).RegisterRoutes(authGroup, requireAuth)
 
-	// Roles (Groups), permissions and user access: super admins only.
+	// Roles, permissions and user access: super admins only.
 	admin := api.Group("/admin", requireAuth, auth.RequireSuperAdmin())
 	access.NewHandler(d.Access).RegisterRoutes(admin)
 

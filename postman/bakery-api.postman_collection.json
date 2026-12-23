@@ -345,7 +345,7 @@
     },
     {
       "name": "Admin",
-      "description": "Roles (Groups), permissions and user access. Every request needs a `super_admin` token: log in with a user that `go run ./cmd/seed` created or promoted. If `accessToken` is empty (e.g. after Auth → Logout), the folder's pre-request script logs in once with `username` and `password` from the environment.\n\nThe requests run in order: they create the role `postman_test`, give it and an override to the logged-in user, then remove both again and delete the role. If a run stopped halfway, delete `postman_test` (and its users) before running again. Then they create the user `postman_user` (or reuse it on later runs: users can't be deleted), edit it, set its password and leave it deactivated.\n\nChanges reach a user's token at their next Refresh (at most 15 minutes).",
+      "description": "Roles, permissions and user access. Every request needs a `super_admin` token: log in with a user that `go run ./cmd/seed` created or promoted. If `accessToken` is empty (e.g. after Auth → Logout), the folder's pre-request script logs in once with `username` and `password` from the environment.\n\nThe requests run in order: they create the role `postman_test`, give it and an override to the logged-in user, then remove both again and delete the role. If a run stopped halfway, delete `postman_test` (and its users) before running again. Then they create the user `postman_user` (or reuse it on later runs: users can't be deleted), edit it, set its password and leave it deactivated.\n\nChanges reach a user's token at their next Refresh (at most 15 minutes).",
       "event": [
         {
           "listen": "prerequest",
@@ -429,13 +429,13 @@
           "request": {
             "method": "PUT",
             "header": [{ "key": "Content-Type", "value": "application/json" }],
-            "body": { "mode": "raw", "raw": "{\n  \"name\": \"Postman Test Group\"\n}", "options": { "raw": { "language": "json" } } },
+            "body": { "mode": "raw", "raw": "{\n  \"name\": \"Postman Test Role\"\n}", "options": { "raw": { "language": "json" } } },
             "url": { "raw": "{{baseUrl}}/api/v1/admin/roles/{{roleId}}", "host": ["{{baseUrl}}"], "path": ["api", "v1", "admin", "roles", "{{roleId}}"] },
             "description": "Changes the display name only.\n\n- **200**: the role.\n- **404**: no such role.\n- **409**: the `super_admin` role."
           },
           "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
             "pm.test('status is 200', () => pm.response.to.have.status(200));",
-            "pm.test('name changed', () => pm.expect(pm.response.json().name).to.eql('Postman Test Group'));"
+            "pm.test('name changed', () => pm.expect(pm.response.json().name).to.eql('Postman Test Role'));"
           ] } }]
         },
         {
@@ -597,7 +597,7 @@
             "header": [{ "key": "Content-Type", "value": "application/json" }],
             "body": { "mode": "raw", "raw": "{\n  \"username\": \"postman_user\",\n  \"password\": \"postman-pass-1\",\n  \"full_name\": \"Postman User\",\n  \"employee_no\": \"POSTMAN-0001\",\n  \"hire_date\": \"2026-01-05\",\n  \"roles\": []\n}", "options": { "raw": { "language": "json" } } },
             "url": { "raw": "{{baseUrl}}/api/v1/admin/users", "host": ["{{baseUrl}}"], "path": ["api", "v1", "admin", "users"] },
-            "description": "Creates the employee record and the login in one step. `username`: 3 to 50 lowercase letters, digits, `.`, `-` or `_`. `password`: 8 to 72 characters. `hire_date` (YYYY-MM-DD) defaults to today; `roles` (group codes, not `super_admin`) defaults to none.\n\n- **201**: the user's access (as in Get user access).\n- **400**: a field is missing or invalid.\n- **409**: the username or employee number is already used.\n\nUsers can't be deleted (other rows refer to them); they are deactivated with Update user. So a second run of this request gets 409, and the test script then finds the existing `postman_user` and saves its id in `newUserId`."
+            "description": "Creates the employee record and the login in one step. `username`: 3 to 50 lowercase letters, digits, `.`, `-` or `_`. `password`: 8 to 72 characters. `hire_date` (YYYY-MM-DD) defaults to today; `roles` (role codes, not `super_admin`) defaults to none.\n\n- **201**: the user's access (as in Get user access).\n- **400**: a field is missing or invalid.\n- **409**: the username or employee number is already used.\n\nUsers can't be deleted (other rows refer to them); they are deactivated with Update user. So a second run of this request gets 409, and the test script then finds the existing `postman_user` and saves its id in `newUserId`."
           },
           "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
             "pm.test('status is 201, or 409 if an earlier run created it', () => pm.expect(pm.response.code).to.be.oneOf([201, 409]));",
