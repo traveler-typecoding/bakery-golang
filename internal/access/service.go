@@ -15,6 +15,7 @@ const (
 	maxRoleNameLen   = 100
 	maxFullNameLen   = 100
 	maxEmployeeNoLen = 50
+	maxNoteLen       = 500
 )
 
 // roleCode: lowercase letters, digits and underscores, starting with a
@@ -34,6 +35,8 @@ type CreateUserInput struct {
 	EmployeeNo string
 	HireDate   string // YYYY-MM-DD; empty means today
 	Roles      []string
+	OutletID   int64 // first job: both set, or both 0 for none
+	PositionID int64
 }
 
 // store is what the service needs from the database (*Repository).
@@ -51,6 +54,10 @@ type store interface {
 	UpdateUser(ctx context.Context, id int64, u UserUpdate) error
 	SetPassword(ctx context.Context, id int64, passwordHash string) error
 	ListOverrides(ctx context.Context, userID int64) ([]Override, error)
+	ListAssignments(ctx context.Context, userID int64) ([]Assignment, error)
+	ListJobHistory(ctx context.Context, userID int64) ([]Assignment, error)
+	AddAssignment(ctx context.Context, userID int64, a NewAssignment, createdBy int64) error
+	EndAssignment(ctx context.Context, userID, assignmentID int64, validTo time.Time) error
 	ReplaceUserRoles(ctx context.Context, userID int64, codes []string, grantedBy int64) error
 	ReplaceUserOverrides(ctx context.Context, userID int64, overrides []Override, grantedBy int64) error
 }
@@ -159,16 +166,28 @@ func (s *Service) UserAccess(ctx context.Context, userID int64) (UserAccess, err
 	if err != nil {
 		return UserAccess{}, err
 	}
+	jobs, err := s.store.ListAssignments(ctx, userID)
+	if err != nil {
+		return UserAccess{}, err
+	}
+	history, err := s.store.ListJobHistory(ctx, userID)
+	if err != nil {
+		return UserAccess{}, err
+	}
 	return UserAccess{
 		UserSummary:  u,
 		IsSuperAdmin: slices.Contains(u.Roles, auth.RoleSuperAdmin),
 		Overrides:    overrides,
 		Permissions:  perms,
+		Assignments:  jobs,
+		JobHistory:   history,
 	}, nil
 }
 
 // CreateUser creates the employee record and the login, with the given roles
-// (super_admin can't be given here).
+// (super_admin can't be given here). With an outlet and a position, the
+// employee also gets that job as their primary assignment from the hire
+// date. Both must be active.
 func (s *Service) CreateUser(ctx context.Context, actorID int64, in CreateUserInput) (UserAccess, error) {
 	username, err := cleanUsername(in.Username)
 	if err != nil {
@@ -192,6 +211,12 @@ func (s *Service) CreateUser(ctx context.Context, actorID int64, in CreateUserIn
 	if slices.Contains(roles, auth.RoleSuperAdmin) {
 		return UserAccess{}, invalid("the %s role can only be given with cmd/seed", auth.RoleSuperAdmin)
 	}
+	if in.OutletID < 0 || in.PositionID < 0 {
+		return UserAccess{}, invalid("outlet_id and position_id must be positive numbers")
+	}
+	if (in.OutletID == 0) != (in.PositionID == 0) {
+		return UserAccess{}, invalid("choose both an outlet and a position, or neither")
+	}
 	if err := auth.ValidatePassword(in.Password); err != nil {
 		return UserAccess{}, invalid("%s", err.Error())
 	}
@@ -202,6 +227,7 @@ func (s *Service) CreateUser(ctx context.Context, actorID int64, in CreateUserIn
 	id, err := s.store.CreateUser(ctx, NewUser{
 		Username: username, PasswordHash: hash, FullName: fullName,
 		EmployeeNo: employeeNo, HireDate: hired, Roles: roles,
+		OutletID: in.OutletID, PositionID: in.PositionID,
 	}, actorID)
 	if err != nil {
 		return UserAccess{}, err
@@ -227,6 +253,70 @@ func (s *Service) UpdateUser(ctx context.Context, actorID, userID int64, u UserU
 		return UserAccess{}, err
 	}
 	return s.UserAccess(ctx, userID)
+}
+
+// AddAssignmentInput is a job to give an existing user, as sent by the client.
+type AddAssignmentInput struct {
+	OutletID     int64
+	PositionID   int64
+	ValidFrom    string // YYYY-MM-DD; empty means today
+	IsPrimary    bool
+	ChangeReason string
+	Note         string
+}
+
+// AddAssignment gives the user's employee record a job (a position at an
+// outlet) from ValidFrom. As the main job it replaces the current main job,
+// which ends on ValidFrom, e.g. for a promotion or transfer. Otherwise it is
+// an extra job next to the others. The outlet and position must be active
+// and ValidFrom can't be before the hire date.
+func (s *Service) AddAssignment(ctx context.Context, actorID, userID int64, in AddAssignmentInput) (UserAccess, error) {
+	if in.OutletID <= 0 || in.PositionID <= 0 {
+		return UserAccess{}, invalid("outlet_id and position_id must be positive numbers")
+	}
+	reason := strings.TrimSpace(in.ChangeReason)
+	if !slices.Contains(ChangeReasons, reason) {
+		return UserAccess{}, invalid("change_reason must be one of: %s", strings.Join(ChangeReasons, ", "))
+	}
+	from := s.today()
+	if d := strings.TrimSpace(in.ValidFrom); d != "" {
+		var err error
+		if from, err = time.Parse(time.DateOnly, d); err != nil {
+			return UserAccess{}, invalid("start date must be YYYY-MM-DD")
+		}
+	}
+	note := strings.TrimSpace(in.Note)
+	if utf8.RuneCountInString(note) > maxNoteLen {
+		return UserAccess{}, invalid("note must be at most %d characters", maxNoteLen)
+	}
+	err := s.store.AddAssignment(ctx, userID, NewAssignment{
+		OutletID: in.OutletID, PositionID: in.PositionID, ValidFrom: from,
+		IsPrimary: in.IsPrimary, ChangeReason: reason, Note: note,
+	}, actorID)
+	if err != nil {
+		return UserAccess{}, err
+	}
+	return s.UserAccess(ctx, userID)
+}
+
+// EndAssignment ends one of the user's jobs: validTo is the first day
+// without it. Ending a job on its start date removes it, because it never
+// applied; that is how a wrongly entered job is fixed.
+func (s *Service) EndAssignment(ctx context.Context, userID, assignmentID int64, validTo string) (UserAccess, error) {
+	to, err := time.Parse(time.DateOnly, strings.TrimSpace(validTo))
+	if err != nil {
+		return UserAccess{}, invalid("end date must be YYYY-MM-DD")
+	}
+	if err := s.store.EndAssignment(ctx, userID, assignmentID, to); err != nil {
+		return UserAccess{}, err
+	}
+	return s.UserAccess(ctx, userID)
+}
+
+// today is the current date (midnight UTC), like a parsed YYYY-MM-DD.
+func (s *Service) today() time.Time {
+	y, m, d := s.now().Date()
+	return time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
 }
 
 // SetPassword gives the user a new password and logs them out everywhere.

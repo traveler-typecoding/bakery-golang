@@ -14,6 +14,7 @@ import (
 	"bakery-golang/internal/apierror"
 	"bakery-golang/internal/auth"
 	"bakery-golang/internal/config"
+	"bakery-golang/internal/org"
 	"bakery-golang/internal/requestid"
 )
 
@@ -24,6 +25,7 @@ type Deps struct {
 	Auth   *auth.Service
 	Tokens *auth.TokenManager
 	Access *access.Service
+	Org    *org.Service
 }
 
 // NewRouter returns the HTTP handler for the whole API.
@@ -34,6 +36,8 @@ type Deps struct {
 //	POST /api/v1/auth/logout
 //	GET  /api/v1/auth/me         requires a Bearer token
 //	     /api/v1/admin/...       roles, permissions, user access (super_admin only)
+//	     /api/v1/outlets/...     outlets (outlets.* permissions)
+//	     /api/v1/positions/...   positions (positions.* permissions)
 func NewRouter(d Deps) (*gin.Engine, error) {
 	r := gin.New()
 	// requestid first so the access log and recovery can use the ID. Recovery
@@ -61,10 +65,8 @@ func NewRouter(d Deps) (*gin.Engine, error) {
 	admin := api.Group("/admin", requireAuth, auth.RequireSuperAdmin())
 	access.NewHandler(d.Access).RegisterRoutes(admin)
 
-	// Later, one permission check per route (super_admin always passes), e.g.:
-	//   outlets := api.Group("/outlets", requireAuth)
-	//   outlets.GET("", auth.RequirePermission("outlets", auth.ActionRead), ...)
-	//   outlets.POST("", auth.RequirePermission("outlets", auth.ActionCreate), ...)
+	// Business data: one permission check per route (super_admin always passes).
+	org.NewHandler(d.Org).RegisterRoutes(api.Group("", requireAuth))
 
 	return r, nil
 }

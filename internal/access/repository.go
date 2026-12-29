@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -210,7 +211,8 @@ func (r *Repository) GetUser(ctx context.Context, id int64) (UserSummary, error)
 	return u, nil
 }
 
-// CreateUser inserts the employee record, the login and its roles in one
+// CreateUser inserts the employee record, the login, its roles and, when
+// given, the first job (primary assignment from the hire date) in one
 // transaction and returns the new user id.
 func (r *Repository) CreateUser(ctx context.Context, u NewUser, grantedBy int64) (int64, error) {
 	var userID int64
@@ -253,9 +255,217 @@ func (r *Repository) CreateUser(ctx context.Context, u NewUser, grantedBy int64)
 			SELECT $1, unnest($2::bigint[]), $3`, userID, roleIDs, grantedBy); err != nil {
 			return fmt.Errorf("add user roles: %w", err)
 		}
+
+		if u.OutletID == 0 {
+			return nil
+		}
+		// FOR KEY SHARE: a concurrent delete of the outlet or position waits.
+		if err := lockActive(ctx, tx, `SELECT is_active FROM org.outlets WHERE id = $1 FOR KEY SHARE`, u.OutletID, "outlet"); err != nil {
+			return err
+		}
+		if err := lockActive(ctx, tx, `SELECT is_active FROM org.positions WHERE id = $1 FOR KEY SHARE`, u.PositionID, "position"); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO org.employee_assignments
+			  (employee_id, outlet_id, position_id, is_primary, valid_from, change_reason, created_by)
+			VALUES ($1, $2, $3, true, $4, 'hire', $5)`,
+			employeeID, u.OutletID, u.PositionID, u.HireDate, grantedBy); err != nil {
+			return fmt.Errorf("add employee assignment: %w", err)
+		}
 		return nil
 	})
 	return userID, err
+}
+
+// lockActive runs a "SELECT is_active ... FOR KEY SHARE" for an id from the
+// request body. A missing or inactive row is an invalid-request error.
+func lockActive(ctx context.Context, tx pgx.Tx, query string, id int64, what string) error {
+	var active bool
+	err := tx.QueryRow(ctx, query, id).Scan(&active)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return invalid("unknown %s %d", what, id)
+	}
+	if err != nil {
+		return fmt.Errorf("find %s: %w", what, err)
+	}
+	if !active {
+		return invalid("the %s is inactive", what)
+	}
+	return nil
+}
+
+// lockEmployee locks the user's employee record, so changes to one
+// employee's jobs run one after the other, and returns its id and hire date.
+func lockEmployee(ctx context.Context, tx pgx.Tx, userID int64) (int64, time.Time, error) {
+	var employeeID int64
+	var hired time.Time
+	err := tx.QueryRow(ctx, `
+		SELECT e.id, e.hire_date
+		FROM auth.users u
+		JOIN org.employees e ON e.id = u.employee_id
+		WHERE u.id = $1
+		FOR UPDATE OF e`, userID).Scan(&employeeID, &hired)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, time.Time{}, notFound("user")
+	}
+	if err != nil {
+		return 0, time.Time{}, fmt.Errorf("lock employee: %w", err)
+	}
+	return employeeID, hired, nil
+}
+
+// AddAssignment gives the user's employee a job from a.ValidFrom. For a main
+// job, every main job that still applies on that day is ended then (or
+// removed, if it starts that same day, so it never applied). A main job that
+// only starts later is a conflict.
+func (r *Repository) AddAssignment(ctx context.Context, userID int64, a NewAssignment, createdBy int64) error {
+	return pgx.BeginFunc(ctx, r.db, func(tx pgx.Tx) error {
+		employeeID, hired, err := lockEmployee(ctx, tx, userID)
+		if err != nil {
+			return err
+		}
+		if a.ValidFrom.Before(hired) {
+			return invalid("the start date can't be before the hire date (%s)", hired.Format(time.DateOnly))
+		}
+		// FOR KEY SHARE: a concurrent delete of the outlet or position waits.
+		if err := lockActive(ctx, tx, `SELECT is_active FROM org.outlets WHERE id = $1 FOR KEY SHARE`, a.OutletID, "outlet"); err != nil {
+			return err
+		}
+		if err := lockActive(ctx, tx, `SELECT is_active FROM org.positions WHERE id = $1 FOR KEY SHARE`, a.PositionID, "position"); err != nil {
+			return err
+		}
+
+		if a.IsPrimary {
+			type job struct {
+				ID        int64
+				ValidFrom time.Time
+			}
+			rows, err := tx.Query(ctx, `
+				SELECT id, valid_from
+				FROM org.employee_assignments
+				WHERE employee_id = $1 AND is_primary
+				  AND (valid_to IS NULL OR valid_to > $2)`, employeeID, a.ValidFrom)
+			if err != nil {
+				return fmt.Errorf("find main jobs: %w", err)
+			}
+			mains, err := pgx.CollectRows(rows, pgx.RowToStructByPos[job])
+			if err != nil {
+				return fmt.Errorf("find main jobs: %w", err)
+			}
+			for _, m := range mains {
+				switch {
+				case m.ValidFrom.After(a.ValidFrom):
+					return conflict("a main job starting on %s is already planned; end it first", m.ValidFrom.Format(time.DateOnly))
+				case m.ValidFrom.Equal(a.ValidFrom):
+					_, err = tx.Exec(ctx, `DELETE FROM org.employee_assignments WHERE id = $1`, m.ID)
+				default:
+					_, err = tx.Exec(ctx, `UPDATE org.employee_assignments SET valid_to = $2 WHERE id = $1`, m.ID, a.ValidFrom)
+				}
+				if err != nil {
+					return fmt.Errorf("end main job: %w", err)
+				}
+			}
+		}
+
+		_, err = tx.Exec(ctx, `
+			INSERT INTO org.employee_assignments
+			  (employee_id, outlet_id, position_id, is_primary, valid_from, change_reason, note, created_by)
+			VALUES ($1, $2, $3, $4, $5, $6, NULLIF($7, ''), $8)`,
+			employeeID, a.OutletID, a.PositionID, a.IsPrimary, a.ValidFrom, a.ChangeReason, a.Note, createdBy)
+		if isExclusionViolation(err) {
+			return conflict("the employee already has this position at this outlet in that period")
+		}
+		if err != nil {
+			return fmt.Errorf("add employee assignment: %w", err)
+		}
+		return nil
+	})
+}
+
+// EndAssignment sets the job's end date (validTo, the first day without it).
+// A job ended on its start date is removed instead. A job that has already
+// ended can't be changed.
+func (r *Repository) EndAssignment(ctx context.Context, userID, assignmentID int64, validTo time.Time) error {
+	return pgx.BeginFunc(ctx, r.db, func(tx pgx.Tx) error {
+		employeeID, _, err := lockEmployee(ctx, tx, userID)
+		if err != nil {
+			return err
+		}
+		var from time.Time
+		var ended bool
+		err = tx.QueryRow(ctx, `
+			SELECT valid_from, valid_to IS NOT NULL AND valid_to <= CURRENT_DATE
+			FROM org.employee_assignments
+			WHERE id = $1 AND employee_id = $2`, assignmentID, employeeID).Scan(&from, &ended)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return notFound("job")
+		}
+		if err != nil {
+			return fmt.Errorf("find job: %w", err)
+		}
+		switch {
+		case ended:
+			return conflict("the job has already ended")
+		case validTo.Before(from):
+			return invalid("the end date can't be before the start date (%s)", from.Format(time.DateOnly))
+		case validTo.Equal(from):
+			_, err = tx.Exec(ctx, `DELETE FROM org.employee_assignments WHERE id = $1`, assignmentID)
+		default:
+			_, err = tx.Exec(ctx, `UPDATE org.employee_assignments SET valid_to = $2 WHERE id = $1`, assignmentID, validTo)
+		}
+		if err != nil {
+			return fmt.Errorf("end job: %w", err)
+		}
+		return nil
+	})
+}
+
+// selectAssignments reads a user's jobs; add the period condition and order.
+const selectAssignments = `
+	SELECT a.id, o.id, o.code, o.name, p.id, p.code, p.name,
+	       a.is_primary, to_char(a.valid_from, 'YYYY-MM-DD'), to_char(a.valid_to, 'YYYY-MM-DD'),
+	       a.change_reason, COALESCE(a.note, '')
+	FROM auth.users u
+	JOIN org.employee_assignments a ON a.employee_id = u.employee_id
+	JOIN org.outlets o ON o.id = a.outlet_id
+	JOIN org.positions p ON p.id = a.position_id
+	WHERE u.id = $1`
+
+// ListAssignments returns the user's jobs that haven't ended (current or
+// starting later), primary first.
+func (r *Repository) ListAssignments(ctx context.Context, userID int64) ([]Assignment, error) {
+	return r.listAssignments(ctx, selectAssignments+`
+		  AND (a.valid_to IS NULL OR a.valid_to > CURRENT_DATE)
+		ORDER BY a.is_primary DESC, a.valid_from, o.name, p.name`, userID)
+}
+
+// ListJobHistory returns the user's jobs that have ended (valid_to today or
+// earlier), the most recently ended first.
+func (r *Repository) ListJobHistory(ctx context.Context, userID int64) ([]Assignment, error) {
+	return r.listAssignments(ctx, selectAssignments+`
+		  AND a.valid_to <= CURRENT_DATE
+		ORDER BY a.valid_to DESC, a.valid_from DESC, a.id DESC`, userID)
+}
+
+func (r *Repository) listAssignments(ctx context.Context, query string, userID int64) ([]Assignment, error) {
+	rows, err := r.db.Query(ctx, query, userID)
+	if err != nil {
+		return nil, fmt.Errorf("list assignments: %w", err)
+	}
+	list := []Assignment{}
+	var a Assignment
+	_, err = pgx.ForEachRow(rows, []any{
+		&a.ID, &a.OutletID, &a.OutletCode, &a.OutletName, &a.PositionID, &a.PositionCode, &a.PositionName,
+		&a.IsPrimary, &a.ValidFrom, &a.ValidTo, &a.ChangeReason, &a.Note,
+	}, func() error {
+		list = append(list, a)
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list assignments: %w", err)
+	}
+	return list, nil
 }
 
 // UpdateUser changes the username and login status (auth.users) and the
@@ -455,4 +665,10 @@ func idsInOrder(rows pgx.Rows, codes []string, what string) ([]int64, error) {
 func isUniqueViolation(err error) bool {
 	var pgErr *pgconn.PgError
 	return errors.As(err, &pgErr) && pgErr.Code == "23505"
+}
+
+// isExclusionViolation: an EXCLUDE constraint, e.g. overlapping job periods.
+func isExclusionViolation(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23P01"
 }

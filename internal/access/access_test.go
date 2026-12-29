@@ -19,13 +19,16 @@ import (
 // fakeStore records the last write; reads return fixed data.
 // Role 1 is super_admin, role 2 is staff. User 7 exists.
 type fakeStore struct {
-	gotCodes     []string
-	gotOverrides []Override
-	gotActor     int64
-	gotNewUser   NewUser
-	gotUpdate    UserUpdate
-	gotHash      string
-	writes       int
+	gotCodes      []string
+	gotOverrides  []Override
+	gotActor      int64
+	gotNewUser    NewUser
+	gotUpdate     UserUpdate
+	gotHash       string
+	gotAssignment NewAssignment
+	gotEndID      int64
+	gotEndTo      time.Time
+	writes        int
 }
 
 func (f *fakeStore) ListPermissions(context.Context) ([]Permission, error) {
@@ -72,6 +75,36 @@ func (f *fakeStore) GetUser(_ context.Context, id int64) (UserSummary, error) {
 
 func (f *fakeStore) ListOverrides(context.Context, int64) ([]Override, error) {
 	return f.gotOverrides, nil
+}
+
+func (f *fakeStore) ListAssignments(context.Context, int64) ([]Assignment, error) {
+	if f.gotNewUser.OutletID == 0 {
+		return []Assignment{}, nil
+	}
+	return []Assignment{{OutletID: f.gotNewUser.OutletID, PositionID: f.gotNewUser.PositionID, IsPrimary: true}}, nil
+}
+
+func (f *fakeStore) ListJobHistory(context.Context, int64) ([]Assignment, error) {
+	ended := "2026-02-01"
+	return []Assignment{{ID: 9, OutletID: 3, PositionID: 2, ValidFrom: "2026-01-05", ValidTo: &ended}}, nil
+}
+
+func (f *fakeStore) AddAssignment(_ context.Context, userID int64, a NewAssignment, actor int64) error {
+	f.writes++
+	f.gotAssignment, f.gotActor = a, actor
+	if userID != 7 {
+		return notFound("user")
+	}
+	return nil
+}
+
+func (f *fakeStore) EndAssignment(_ context.Context, userID, assignmentID int64, to time.Time) error {
+	f.writes++
+	f.gotEndID, f.gotEndTo = assignmentID, to
+	if userID != 7 || assignmentID != 11 {
+		return notFound("job")
+	}
+	return nil
 }
 
 func (f *fakeStore) CreateUser(_ context.Context, u NewUser, actor int64) (int64, error) {
@@ -207,12 +240,30 @@ func TestAdminRules(t *testing.T) {
 		{"create user bad date", "POST", "/admin/users", `{"username":"lucky","password":"luckypass1","full_name":"Lucky","employee_no":"E2","hire_date":"05/01/2026"}`, 400, "YYYY-MM-DD"},
 		{"create user as super_admin", "POST", "/admin/users", `{"username":"lucky","password":"luckypass1","full_name":"Lucky","employee_no":"E2","roles":["super_admin"]}`, 400, "cmd/seed"},
 		{"create user taken", "POST", "/admin/users", `{"username":"taken","password":"luckypass1","full_name":"Lucky","employee_no":"E2"}`, 409, "already taken"},
+		{"create user with job", "POST", "/admin/users", `{"username":"lucky","password":"luckypass1","full_name":"Lucky","employee_no":"E2","outlet_id":3,"position_id":4}`, 201, ""},
+		{"create user null job", "POST", "/admin/users", `{"username":"lucky","password":"luckypass1","full_name":"Lucky","employee_no":"E2","outlet_id":null,"position_id":null}`, 201, ""},
+		{"create user outlet only", "POST", "/admin/users", `{"username":"lucky","password":"luckypass1","full_name":"Lucky","employee_no":"E2","outlet_id":3}`, 400, "both an outlet and a position"},
+		{"create user position only", "POST", "/admin/users", `{"username":"lucky","password":"luckypass1","full_name":"Lucky","employee_no":"E2","position_id":4}`, 400, "both an outlet and a position"},
+		{"create user negative job", "POST", "/admin/users", `{"username":"lucky","password":"luckypass1","full_name":"Lucky","employee_no":"E2","outlet_id":-1,"position_id":4}`, 400, "positive"},
 		{"update user", "PUT", "/admin/users/7", `{"username":"lucky","full_name":"Lucky W","login_active":false}`, 200, ""},
 		{"update user without login_active", "PUT", "/admin/users/7", `{"username":"lucky","full_name":"Lucky"}`, 400, "required"},
 		{"deactivate yourself", "PUT", "/admin/users/1", `{"username":"owner","full_name":"Owner","login_active":false}`, 400, "your own login"},
 		{"update missing user", "PUT", "/admin/users/99", `{"username":"x_y","full_name":"X","login_active":true}`, 404, "user not found"},
 		{"set password", "PUT", "/admin/users/7/password", `{"password":"newpass123"}`, 204, ""},
 		{"set short password", "PUT", "/admin/users/7/password", `{"password":"short"}`, 400, "at least 8"},
+		{"add job", "POST", "/admin/users/7/assignments", `{"outlet_id":3,"position_id":4,"valid_from":"2026-07-01","is_primary":true,"change_reason":"promotion"}`, 201, ""},
+		{"add job without is_primary", "POST", "/admin/users/7/assignments", `{"outlet_id":3,"position_id":4,"change_reason":"promotion"}`, 400, "required"},
+		{"add job without outlet", "POST", "/admin/users/7/assignments", `{"position_id":4,"is_primary":false,"change_reason":"additional"}`, 400, "required"},
+		{"add job negative outlet", "POST", "/admin/users/7/assignments", `{"outlet_id":-3,"position_id":4,"is_primary":false,"change_reason":"additional"}`, 400, "positive"},
+		{"add job bad reason", "POST", "/admin/users/7/assignments", `{"outlet_id":3,"position_id":4,"is_primary":false,"change_reason":"fired"}`, 400, "change_reason must be one of"},
+		{"add job bad date", "POST", "/admin/users/7/assignments", `{"outlet_id":3,"position_id":4,"valid_from":"01/07/2026","is_primary":false,"change_reason":"additional"}`, 400, "YYYY-MM-DD"},
+		{"add job long note", "POST", "/admin/users/7/assignments", `{"outlet_id":3,"position_id":4,"is_primary":false,"change_reason":"other","note":"` + strings.Repeat("n", 501) + `"}`, 400, "note"},
+		{"add job missing user", "POST", "/admin/users/99/assignments", `{"outlet_id":3,"position_id":4,"is_primary":true,"change_reason":"hire"}`, 404, "user not found"},
+		{"end job", "PUT", "/admin/users/7/assignments/11/end", `{"valid_to":"2026-08-01"}`, 200, ""},
+		{"end job without date", "PUT", "/admin/users/7/assignments/11/end", `{}`, 400, "valid_to is required"},
+		{"end job bad date", "PUT", "/admin/users/7/assignments/11/end", `{"valid_to":"tomorrow"}`, 400, "YYYY-MM-DD"},
+		{"end job bad id", "PUT", "/admin/users/7/assignments/x/end", `{"valid_to":"2026-08-01"}`, 400, "positive number"},
+		{"end someone else's job", "PUT", "/admin/users/7/assignments/12/end", `{"valid_to":"2026-08-01"}`, 404, "job not found"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -285,9 +336,47 @@ func TestAdminWritesCleanInput(t *testing.T) {
 	if strings.Contains(w.Body.String(), "luckypass1") {
 		t.Error("response contains the password")
 	}
+	if u.OutletID != 0 || u.PositionID != 0 {
+		t.Errorf("job = outlet %d, position %d, want none", u.OutletID, u.PositionID)
+	}
+
+	// New user with a first job: the ids reach the store and the response.
+	w = call(r, root, "POST", "/admin/users",
+		`{"username":"lucky","password":"luckypass1","full_name":"Lucky","employee_no":"E2","outlet_id":3,"position_id":4}`)
+	if w.Code != 201 {
+		t.Fatalf("status %d: %s", w.Code, w.Body)
+	}
+	if u := store.gotNewUser; u.OutletID != 3 || u.PositionID != 4 {
+		t.Errorf("job = outlet %d, position %d, want 3 and 4", u.OutletID, u.PositionID)
+	}
+	ua = UserAccess{}
+	_ = json.Unmarshal(w.Body.Bytes(), &ua)
+	if len(ua.Assignments) != 1 || ua.Assignments[0].OutletID != 3 || !ua.Assignments[0].IsPrimary {
+		t.Errorf("assignments = %+v", ua.Assignments)
+	}
+	if len(ua.JobHistory) != 1 || ua.JobHistory[0].ID != 9 || *ua.JobHistory[0].ValidTo != "2026-02-01" {
+		t.Errorf("job_history = %+v", ua.JobHistory)
+	}
 
 	call(r, root, "PUT", "/admin/users/7/password", `{"password":"newpass123"}`)
 	if store.gotHash != "hash:newpass123" {
 		t.Errorf("stored hash = %q", store.gotHash)
+	}
+
+	// New job: start date defaults to today, text is trimmed, caller is created_by.
+	w = call(r, root, "POST", "/admin/users/7/assignments",
+		`{"outlet_id":3,"position_id":4,"is_primary":false,"change_reason":" additional ","note":"  weekend shifts "}`)
+	if w.Code != 201 {
+		t.Fatalf("status %d: %s", w.Code, w.Body)
+	}
+	want := NewAssignment{OutletID: 3, PositionID: 4, ValidFrom: time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC),
+		ChangeReason: "additional", Note: "weekend shifts"}
+	if store.gotAssignment != want || store.gotActor != 1 {
+		t.Errorf("assignment = %+v by %d, want %+v by 1", store.gotAssignment, store.gotActor, want)
+	}
+
+	call(r, root, "PUT", "/admin/users/7/assignments/11/end", `{"valid_to":" 2026-08-01 "}`)
+	if store.gotEndID != 11 || store.gotEndTo.Format(time.DateOnly) != "2026-08-01" {
+		t.Errorf("end = job %d on %s", store.gotEndID, store.gotEndTo)
 	}
 }

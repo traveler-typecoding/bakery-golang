@@ -5,8 +5,10 @@
 // Changes reach a user's access token at their next refresh (at most 15 min).
 //
 // Tables: auth.roles, auth.permissions, auth.role_permissions, auth.users,
-// org.employees (name, number, hire date of a user), auth.sessions (revoked
-// on password change), auth.user_roles, auth.user_permissions.
+// org.employees (name, number, hire date of a user), org.employee_assignments
+// (the user's outlets and positions over time),
+// auth.sessions (revoked on password change), auth.user_roles,
+// auth.user_permissions.
 package access
 
 import (
@@ -54,6 +56,39 @@ type NewUser struct {
 	EmployeeNo   string
 	HireDate     time.Time
 	Roles        []string // role codes
+	// First job, from the hire date: both set, or both 0 for none.
+	OutletID   int64
+	PositionID int64
+}
+
+// Assignment is a position the employee holds at an outlet
+// (org.employee_assignments), current or starting later.
+type Assignment struct {
+	ID           int64   `json:"id"`
+	OutletID     int64   `json:"outlet_id"`
+	OutletCode   string  `json:"outlet_code"`
+	OutletName   string  `json:"outlet_name"`
+	PositionID   int64   `json:"position_id"`
+	PositionCode string  `json:"position_code"`
+	PositionName string  `json:"position_name"`
+	IsPrimary    bool    `json:"is_primary"`
+	ValidFrom    string  `json:"valid_from"`    // YYYY-MM-DD, first day of the job
+	ValidTo      *string `json:"valid_to"`      // YYYY-MM-DD, first day without it; null = open-ended
+	ChangeReason string  `json:"change_reason"` // one of ChangeReasons
+	Note         string  `json:"note"`          // "" when not set
+}
+
+// ChangeReasons are the values allowed in org.employee_assignments.change_reason.
+var ChangeReasons = []string{"hire", "promotion", "demotion", "transfer", "position_change", "additional", "other"}
+
+// NewAssignment is a job to give an existing employee.
+type NewAssignment struct {
+	OutletID     int64
+	PositionID   int64
+	ValidFrom    time.Time
+	IsPrimary    bool // ends the current main job on ValidFrom
+	ChangeReason string
+	Note         string
 }
 
 // UserUpdate is the editable account data of a user.
@@ -80,6 +115,10 @@ type UserAccess struct {
 	IsSuperAdmin bool       `json:"is_super_admin"` // may do everything, whatever Permissions says
 	Overrides    []Override `json:"overrides"`
 	Permissions  []string   `json:"permissions"` // effective: roles combined, then overrides
+	// Jobs held now or starting later, primary first.
+	Assignments []Assignment `json:"assignments"`
+	// Jobs that have ended (valid_to today or earlier), most recent first.
+	JobHistory []Assignment `json:"job_history"`
 }
 
 // Kind says which HTTP status an Error becomes.

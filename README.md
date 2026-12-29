@@ -18,6 +18,7 @@ migrations. Orchestrated by the `bakery-infra` repo.
 │   ├── database/             # PostgreSQL pool (pgx)
 │   ├── server/router.go      # every route, grouped under /api/v1
 │   ├── access/               # super admin API: roles, permissions, user access
+│   ├── org/                  # outlets and positions API (outlets.* / positions.* permissions)
 │   └── auth/                 # login, refresh, logout, JWT middleware
 │       ├── handler.go        #   HTTP: read request, write JSON
 │       ├── service.go        #   rules: password check, sessions, tokens
@@ -86,12 +87,14 @@ codes (`outlets.read`, `staff`), not ids.
 | PUT | `/api/v1/admin/roles/:id/permissions` | `{"permissions": ["outlets.read"]}` | `200` role |
 | DELETE | `/api/v1/admin/roles/:id` | | `204`; `409` while users hold it |
 | GET | `/api/v1/admin/users` | | `200 {"users": [{id, username, full_name, employee_no, hire_date, is_active, login_active, employee_active, roles}]}` |
-| POST | `/api/v1/admin/users` | `{"username", "password", "full_name", "employee_no", "hire_date"?, "roles"?}` | `201` user access; creates the employee record and the login; `409` username or employee number used |
-| GET | `/api/v1/admin/users/:id` | | `200` user access: user + `is_super_admin`, `overrides`, `permissions` (effective) |
+| POST | `/api/v1/admin/users` | `{"username", "password", "full_name", "employee_no", "hire_date"?, "roles"?, "outlet_id"?, "position_id"?}` | `201` user access; creates the employee record, the login and (with an outlet and a position) the first job; `409` username or employee number used |
+| GET | `/api/v1/admin/users/:id` | | `200` user access: user + `is_super_admin`, `overrides`, `permissions` (effective), `assignments`, `job_history` |
 | PUT | `/api/v1/admin/users/:id` | `{"username", "full_name", "login_active"}` | `200` user access; `400` for turning off your own login |
 | PUT | `/api/v1/admin/users/:id/password` | `{"password"}` | `204`; the user's sessions are revoked (logged out everywhere) |
 | PUT | `/api/v1/admin/users/:id/roles` | `{"roles": ["staff"]}` | `200` user access |
 | PUT | `/api/v1/admin/users/:id/permissions` | `{"overrides": [{"permission": "outlets.create", "effect": "allow"}]}` | `200` user access |
+| POST | `/api/v1/admin/users/:id/assignments` | `{"outlet_id", "position_id", "valid_from"?, "is_primary", "change_reason", "note"?}` | `201` user access; `409` overlaps a planned main job or the same job |
+| PUT | `/api/v1/admin/users/:id/assignments/:assignmentId/end` | `{"valid_to": "2026-07-01"}` | `200` user access; `409` job already ended |
 
 - The `PUT .../permissions` and `PUT .../roles` calls replace the whole list.
   `[]` clears it; a missing field is a `400`, so a bad request can't wipe it.
@@ -107,6 +110,64 @@ codes (`outlets.read`, `staff`), not ids.
 - Unknown permission or role codes are a `400` that lists them. Other errors
   are `404` (no such role or user) and `403` for callers who aren't super admins.
 - Changes reach the user's access token at their next refresh (at most 15 minutes).
+- `outlet_id` and `position_id` on `POST /users` are optional, but both or
+  neither (`400` otherwise). Both must exist and be active. They become one
+  `org.employee_assignments` row: `is_primary` true, from the hire date,
+  `change_reason` `hire`. `assignments` in user access lists the jobs that
+  haven't ended (current or starting later), primary first:
+  `{id, outlet_id, outlet_code, outlet_name, position_id, position_code, position_name, is_primary, valid_from, valid_to, change_reason, note}`.
+  `job_history` lists the jobs that have ended (`valid_to` today or
+  earlier) in the same shape, most recently ended first.
+- An employee can hold several positions at several outlets at once, e.g.
+  Store Manager in Jakarta (main job) and Baker in Bandung (extra job).
+  At most one job is the main job at any time.
+- Jobs keep their history: changing one ends the old row instead of
+  overwriting it. Dates are half-open like the table: `valid_from` is the
+  first day of a job, `valid_to` the first day without it (`null` = no end).
+  - `POST .../assignments` adds a job from `valid_from` (default today, not
+    before the hire date; outlet and position must be active). With
+    `is_primary: true` it becomes the main job: every main job that still
+    applies on `valid_from` ends then, or is removed if it starts that same
+    day. A main job that only starts after `valid_from` is a `409` (end it
+    first). With `is_primary: false` it is an extra job. `change_reason` is
+    one of `hire`, `promotion`, `demotion`, `transfer`, `position_change`,
+    `additional`, `other`; `note` is up to 500 characters.
+  - `PUT .../assignments/:assignmentId/end` sets `valid_to`. It can't be
+    before the start date (`400`); on the start date it removes the job,
+    which is how a job entered by mistake is fixed. A job that has already
+    ended (`valid_to` today or earlier) can't be changed (`409`).
+  - Both lock the employee row, so two admins changing the same employee's
+    jobs are applied one after the other.
+
+### Outlets and positions API
+
+Managed in `internal/org`. Every route needs a logged-in user with the
+matching permission; `super_admin` passes every check.
+
+| Method | Path | Permission | Body | Result |
+|---|---|---|---|---|
+| GET | `/api/v1/outlets` | `outlets.read` | | `200 {"outlets": [{id, code, name, address, is_active, created_at, updated_at}]}` |
+| POST | `/api/v1/outlets` | `outlets.create` | `{"code": "JKT-01", "name": "Jakarta Central", "address"?}` | `201` outlet (active); `409` code exists |
+| GET | `/api/v1/outlets/:id` | `outlets.read` | | `200` outlet |
+| PUT | `/api/v1/outlets/:id` | `outlets.update` | `{"code", "name", "address"?, "is_active"}` | `200` outlet |
+| DELETE | `/api/v1/outlets/:id` | `outlets.delete` | | `204`; `409` while anything refers to it |
+| GET | `/api/v1/positions` | `positions.read` | | `200 {"positions": [{id, code, name, is_active}]}` |
+| POST | `/api/v1/positions` | `positions.create` | `{"code": "baker", "name": "Baker"}` | `201` position (active); `409` code exists |
+| GET | `/api/v1/positions/:id` | `positions.read` | | `200` position |
+| PUT | `/api/v1/positions/:id` | `positions.update` | `{"code", "name", "is_active"}` | `200` position |
+| DELETE | `/api/v1/positions/:id` | `positions.delete` | | `204`; `409` while an employee assignment refers to it |
+
+- Outlet codes are 2 to 20 letters, digits, `-` or `_`, stored in upper case
+  (`jkt-01` becomes `JKT-01`). Position codes follow the role code rule: 2 to
+  50 lowercase letters, digits or `_`, starting with a letter. Names are up to
+  100 characters, addresses up to 500 (empty is stored as NULL, returned as `""`).
+- Codes can be changed with `PUT`, because other rows refer to the id.
+  `is_active` is required on `PUT`, so a forgotten field can't deactivate.
+- Lists include inactive rows. Inactive outlets and positions can't be given
+  to new users.
+- `DELETE` only works while nothing refers to the row: the foreign keys have
+  no `ON DELETE CASCADE`, so an outlet with employee assignments, sales or
+  stock movements (or a position anyone held) gives `409`. Make it inactive instead.
 
 Try it (backend on port 8080, `-c`/`-b` keep the cookie between calls):
 
@@ -125,13 +186,14 @@ Send button). In the browser, find it under DevTools → Application → Cookies
 Import both files from [`postman/`](postman/):
 
 - `bakery-api.postman_collection.json`: Health, Auth (Login, Me, Refresh),
-  Logout), negative cases, and Admin (roles, permissions, user access; needs a
+  Logout), negative cases, Outlets and positions, and Admin (roles, permissions, user access; needs a
   `super_admin` login and logs in again by itself after Logout), with test
   scripts. Login and Refresh save the access token in `accessToken`; the other
   requests send it as a Bearer token.
 - `bakery-local.postman_environment.json`: `baseUrl` (`http://localhost:8080`,
   or `http://localhost:4200` to go through nginx), `username` (`owner`),
-  `password`, `accessToken`, and `roleId`/`userId` (set by the Admin requests).
+  `password`, `accessToken`, `roleId`/`userId`/`newUserId`/`jobId` (set by the Admin requests) and
+  `outletId`/`positionId`/`tmpOutletId`/`tmpPositionId` (set by Outlets and positions).
 
 Select the **Bakery Local** environment and set the *current value* of
 `password` (current values stay on your machine; don't put a real password in

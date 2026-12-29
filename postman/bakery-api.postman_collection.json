@@ -2,7 +2,7 @@
   "info": {
     "_postman_id": "6f1d3c2a-8b4e-4c1f-9a7d-2e5b8c0f4a11",
     "name": "Bakery API",
-    "description": "API of bakery-golang.\n\n**Setup**\n1. Import this collection and `bakery-local.postman_environment.json`, then select the **Bakery Local** environment.\n2. In the environment, set the *current value* of `password` to the password you gave `go run ./cmd/seed`.\n3. Run **Auth → Login**. It saves the access token in `accessToken`; every other request sends it as `Authorization: Bearer {{accessToken}}` (collection-level auth).\n\n**Refresh cookie**\nLogin also sets the `refresh_token` HttpOnly cookie (path `/api/v1/auth`, 7 days). Postman keeps it in its cookie jar and sends it to Refresh and Logout by itself. See it under **Cookies** (below the Send button). Delete it there to simulate a logged-out browser.\n\n**Access token**\nValid 15 minutes. When Me returns 401, run **Refresh** to get a new one. After Logout, Refresh stops working at once, but an access token that was already issued keeps working until it expires.\n\n**Via nginx**\nTo test through the frontend's nginx instead of calling the backend directly, set `baseUrl` to `http://localhost:4200`. The paths are the same.\n\n**Collection Runner**\nThe requests are ordered so the whole collection can run top to bottom: Auth (ending with Logout), then the negative cases, which expect the logout to have happened, then Admin, which logs in again by itself (needs a `super_admin` user).",
+    "description": "API of bakery-golang.\n\n**Setup**\n1. Import this collection and `bakery-local.postman_environment.json`, then select the **Bakery Local** environment.\n2. In the environment, set the *current value* of `password` to the password you gave `go run ./cmd/seed`.\n3. Run **Auth → Login**. It saves the access token in `accessToken`; every other request sends it as `Authorization: Bearer {{accessToken}}` (collection-level auth).\n\n**Refresh cookie**\nLogin also sets the `refresh_token` HttpOnly cookie (path `/api/v1/auth`, 7 days). Postman keeps it in its cookie jar and sends it to Refresh and Logout by itself. See it under **Cookies** (below the Send button). Delete it there to simulate a logged-out browser.\n\n**Access token**\nValid 15 minutes. When Me returns 401, run **Refresh** to get a new one. After Logout, Refresh stops working at once, but an access token that was already issued keeps working until it expires.\n\n**Via nginx**\nTo test through the frontend's nginx instead of calling the backend directly, set `baseUrl` to `http://localhost:4200`. The paths are the same.\n\n**Collection Runner**\nThe requests are ordered so the whole collection can run top to bottom: Auth (ending with Logout), then the negative cases, which expect the logout to have happened, then Outlets and positions and Admin, which log in again by themselves (needs a `super_admin` user).",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "auth": {
@@ -344,8 +344,266 @@
       ]
     },
     {
+      "name": "Outlets and positions",
+      "description": "Outlets (stores) and positions (job titles). Each request needs its own permission (`outlets.read`, `outlets.create`, `outlets.update`, `outlets.delete`, and the same for `positions`); a `super_admin` passes every check. If `accessToken` is empty (e.g. after Auth → Logout), the folder's pre-request script logs in once with `username` and `password` from the environment.\n\nThe requests create the outlet `POSTMAN-01` and the position `postman_position` (or reuse them on later runs), edit them and leave them active, so Admin → Create user can give `postman_user` that job. They also create and delete `POSTMAN-TMP` and `postman_tmp` to test deleting. Outlets and positions that employees, sales or stock refer to can't be deleted (409); make them inactive instead.",
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "// Runs before every request in this folder. After Auth → Logout (e.g. in the",
+              "// Collection Runner) accessToken is empty, so log in once with username/password.",
+              "if (!pm.environment.get('accessToken')) {",
+              "  pm.sendRequest({",
+              "    url: pm.environment.get('baseUrl') + '/api/v1/auth/login',",
+              "    method: 'POST',",
+              "    header: { 'Content-Type': 'application/json' },",
+              "    body: {",
+              "      mode: 'raw',",
+              "      raw: JSON.stringify({",
+              "        username: pm.environment.get('username'),",
+              "        password: pm.environment.get('password'),",
+              "      }),",
+              "    },",
+              "  }, (err, res) => {",
+              "    if (!err && res.code === 200) {",
+              "      pm.environment.set('accessToken', res.json().access_token);",
+              "    }",
+              "  });",
+              "}"
+            ]
+          }
+        }
+      ],
+      "item": [
+        {
+          "name": "List outlets",
+          "request": {
+            "method": "GET",
+            "url": { "raw": "{{baseUrl}}/api/v1/outlets", "host": ["{{baseUrl}}"], "path": ["api", "v1", "outlets"] },
+            "description": "Every outlet, active and inactive, by name: `id`, `code`, `name`, `address` (`\"\"` when not set), `is_active`, `created_at`, `updated_at`. Needs `outlets.read`.\n\n- **200** `{\"outlets\": [...]}`\n- **403**: no `outlets.read`."
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 200', () => pm.response.to.have.status(200));",
+            "pm.test('has outlets and request_id', () => {",
+            "  pm.expect(pm.response.json().outlets).to.be.an('array');",
+            "  pm.expect(pm.response.json().request_id).to.be.a('string');",
+            "});"
+          ] } }]
+        },
+        {
+          "name": "Create outlet",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"code\": \"postman-01\",\n  \"name\": \"Postman Outlet\",\n  \"address\": \"Jl. Postman 1\"\n}", "options": { "raw": { "language": "json" } } },
+            "url": { "raw": "{{baseUrl}}/api/v1/outlets", "host": ["{{baseUrl}}"], "path": ["api", "v1", "outlets"] },
+            "description": "Adds an active outlet. Needs `outlets.create`. `code`: 2 to 20 letters, digits, `-` or `_`, stored in upper case (`postman-01` becomes `POSTMAN-01`). `name`: up to 100 characters. `address`: optional, up to 500.\n\n- **201**: the outlet.\n- **400**: invalid code, name or address.\n- **409**: the code already exists.\n\nThe test script saves the id in `outletId`; on a later run (409) it finds the existing outlet instead."
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 201, or 409 if an earlier run created it', () => pm.expect(pm.response.code).to.be.oneOf([201, 409]));",
+            "if (pm.response.code === 201) {",
+            "  const outlet = pm.response.json();",
+            "  pm.environment.set('outletId', outlet.id);",
+            "  pm.test('code is upper case, outlet active', () => {",
+            "    pm.expect(outlet.code).to.eql('POSTMAN-01');",
+            "    pm.expect(outlet.is_active).to.be.true;",
+            "  });",
+            "} else {",
+            "  pm.sendRequest({",
+            "    url: pm.environment.get('baseUrl') + '/api/v1/outlets',",
+            "    header: { Authorization: 'Bearer ' + pm.environment.get('accessToken') },",
+            "  }, (err, res) => {",
+            "    const outlet = res.json().outlets.find(o => o.code === 'POSTMAN-01');",
+            "    pm.test('existing POSTMAN-01 found', () => pm.expect(outlet).to.be.an('object'));",
+            "    if (outlet) pm.environment.set('outletId', outlet.id);",
+            "  });",
+            "}"
+          ] } }]
+        },
+        {
+          "name": "Get outlet",
+          "request": {
+            "method": "GET",
+            "url": { "raw": "{{baseUrl}}/api/v1/outlets/{{outletId}}", "host": ["{{baseUrl}}"], "path": ["api", "v1", "outlets", "{{outletId}}"] },
+            "description": "One outlet. Needs `outlets.read`.\n\n- **200**: the outlet.\n- **404**: no such outlet."
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 200', () => pm.response.to.have.status(200));",
+            "pm.test('is POSTMAN-01', () => pm.expect(pm.response.json().code).to.eql('POSTMAN-01'));"
+          ] } }]
+        },
+        {
+          "name": "Update outlet",
+          "request": {
+            "method": "PUT",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"code\": \"POSTMAN-01\",\n  \"name\": \"Postman Outlet (test)\",\n  \"address\": \"Jl. Postman 2\",\n  \"is_active\": true\n}", "options": { "raw": { "language": "json" } } },
+            "url": { "raw": "{{baseUrl}}/api/v1/outlets/{{outletId}}", "host": ["{{baseUrl}}"], "path": ["api", "v1", "outlets", "{{outletId}}"] },
+            "description": "Replaces the code, name, address and `is_active`. Needs `outlets.update`. `code`, `name` and `is_active` are required; a missing or empty `address` clears it. Inactive outlets can't be chosen for new employees.\n\n- **200**: the outlet.\n- **400**: a field is missing or invalid.\n- **404**: no such outlet.\n- **409**: the code is already used by another outlet."
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 200', () => pm.response.to.have.status(200));",
+            "pm.test('saved', () => {",
+            "  const o = pm.response.json();",
+            "  pm.expect(o.name).to.eql('Postman Outlet (test)');",
+            "  pm.expect(o.address).to.eql('Jl. Postman 2');",
+            "  pm.expect(o.is_active).to.be.true;",
+            "});"
+          ] } }]
+        },
+        {
+          "name": "Update outlet - without is_active",
+          "request": {
+            "method": "PUT",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"code\": \"POSTMAN-01\",\n  \"name\": \"Postman Outlet (test)\"\n}", "options": { "raw": { "language": "json" } } },
+            "url": { "raw": "{{baseUrl}}/api/v1/outlets/{{outletId}}", "host": ["{{baseUrl}}"], "path": ["api", "v1", "outlets", "{{outletId}}"] },
+            "description": "Expect 400: `is_active` is required, so a forgotten field can't deactivate the outlet. Nothing is changed."
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 400', () => pm.response.to.have.status(400));"
+          ] } }]
+        },
+        {
+          "name": "Create outlet - to delete",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"code\": \"POSTMAN-TMP\",\n  \"name\": \"Postman Temporary\"\n}", "options": { "raw": { "language": "json" } } },
+            "url": { "raw": "{{baseUrl}}/api/v1/outlets", "host": ["{{baseUrl}}"], "path": ["api", "v1", "outlets"] },
+            "description": "Creates an outlet nothing refers to, for Delete outlet. The test script saves its id in `tmpOutletId` (or finds it, if a stopped run left it behind)."
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 201, or 409 if a stopped run left it', () => pm.expect(pm.response.code).to.be.oneOf([201, 409]));",
+            "if (pm.response.code === 201) {",
+            "  pm.environment.set('tmpOutletId', pm.response.json().id);",
+            "} else {",
+            "  pm.sendRequest({",
+            "    url: pm.environment.get('baseUrl') + '/api/v1/outlets',",
+            "    header: { Authorization: 'Bearer ' + pm.environment.get('accessToken') },",
+            "  }, (err, res) => {",
+            "    const outlet = res.json().outlets.find(o => o.code === 'POSTMAN-TMP');",
+            "    if (outlet) pm.environment.set('tmpOutletId', outlet.id);",
+            "  });",
+            "}"
+          ] } }]
+        },
+        {
+          "name": "Delete outlet",
+          "request": {
+            "method": "DELETE",
+            "url": { "raw": "{{baseUrl}}/api/v1/outlets/{{tmpOutletId}}", "host": ["{{baseUrl}}"], "path": ["api", "v1", "outlets", "{{tmpOutletId}}"] },
+            "description": "Deletes an outlet nothing refers to. Needs `outlets.delete`.\n\n- **204**\n- **404**: no such outlet.\n- **409**: employees, sales or stock rows refer to it; make it inactive with Update outlet instead."
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 204', () => pm.response.to.have.status(204));"
+          ] } }]
+        },
+        {
+          "name": "List positions",
+          "request": {
+            "method": "GET",
+            "url": { "raw": "{{baseUrl}}/api/v1/positions", "host": ["{{baseUrl}}"], "path": ["api", "v1", "positions"] },
+            "description": "Every position, active and inactive, by name: `id`, `code`, `name`, `is_active`. Needs `positions.read`.\n\n- **200** `{\"positions\": [...]}`\n- **403**: no `positions.read`."
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 200', () => pm.response.to.have.status(200));",
+            "pm.test('has positions', () => pm.expect(pm.response.json().positions).to.be.an('array'));"
+          ] } }]
+        },
+        {
+          "name": "Create position",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"code\": \"postman_position\",\n  \"name\": \"Postman Position\"\n}", "options": { "raw": { "language": "json" } } },
+            "url": { "raw": "{{baseUrl}}/api/v1/positions", "host": ["{{baseUrl}}"], "path": ["api", "v1", "positions"] },
+            "description": "Adds an active position. Needs `positions.create`. `code`: 2 to 50 lowercase letters, digits or underscores, starting with a letter (e.g. `store_manager`). `name`: up to 100 characters.\n\n- **201**: the position.\n- **400**: invalid code or name.\n- **409**: the code already exists.\n\nThe test script saves the id in `positionId`; on a later run (409) it finds the existing position instead."
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 201, or 409 if an earlier run created it', () => pm.expect(pm.response.code).to.be.oneOf([201, 409]));",
+            "if (pm.response.code === 201) {",
+            "  pm.environment.set('positionId', pm.response.json().id);",
+            "} else {",
+            "  pm.sendRequest({",
+            "    url: pm.environment.get('baseUrl') + '/api/v1/positions',",
+            "    header: { Authorization: 'Bearer ' + pm.environment.get('accessToken') },",
+            "  }, (err, res) => {",
+            "    const position = res.json().positions.find(p => p.code === 'postman_position');",
+            "    pm.test('existing postman_position found', () => pm.expect(position).to.be.an('object'));",
+            "    if (position) pm.environment.set('positionId', position.id);",
+            "  });",
+            "}"
+          ] } }]
+        },
+        {
+          "name": "Get position",
+          "request": {
+            "method": "GET",
+            "url": { "raw": "{{baseUrl}}/api/v1/positions/{{positionId}}", "host": ["{{baseUrl}}"], "path": ["api", "v1", "positions", "{{positionId}}"] },
+            "description": "One position. Needs `positions.read`.\n\n- **200**: the position.\n- **404**: no such position."
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 200', () => pm.response.to.have.status(200));",
+            "pm.test('is postman_position', () => pm.expect(pm.response.json().code).to.eql('postman_position'));"
+          ] } }]
+        },
+        {
+          "name": "Update position",
+          "request": {
+            "method": "PUT",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"code\": \"postman_position\",\n  \"name\": \"Postman Position (test)\",\n  \"is_active\": true\n}", "options": { "raw": { "language": "json" } } },
+            "url": { "raw": "{{baseUrl}}/api/v1/positions/{{positionId}}", "host": ["{{baseUrl}}"], "path": ["api", "v1", "positions", "{{positionId}}"] },
+            "description": "Replaces the code, name and `is_active` (all required). Needs `positions.update`. Inactive positions can't be chosen for new employees.\n\n- **200**: the position.\n- **400**: a field is missing or invalid.\n- **404**: no such position.\n- **409**: the code is already used by another position."
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 200', () => pm.response.to.have.status(200));",
+            "pm.test('saved', () => pm.expect(pm.response.json().name).to.eql('Postman Position (test)'));"
+          ] } }]
+        },
+        {
+          "name": "Create position - to delete",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"code\": \"postman_tmp\",\n  \"name\": \"Postman Temporary\"\n}", "options": { "raw": { "language": "json" } } },
+            "url": { "raw": "{{baseUrl}}/api/v1/positions", "host": ["{{baseUrl}}"], "path": ["api", "v1", "positions"] },
+            "description": "Creates a position no one holds, for Delete position. The test script saves its id in `tmpPositionId` (or finds it, if a stopped run left it behind)."
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 201, or 409 if a stopped run left it', () => pm.expect(pm.response.code).to.be.oneOf([201, 409]));",
+            "if (pm.response.code === 201) {",
+            "  pm.environment.set('tmpPositionId', pm.response.json().id);",
+            "} else {",
+            "  pm.sendRequest({",
+            "    url: pm.environment.get('baseUrl') + '/api/v1/positions',",
+            "    header: { Authorization: 'Bearer ' + pm.environment.get('accessToken') },",
+            "  }, (err, res) => {",
+            "    const position = res.json().positions.find(p => p.code === 'postman_tmp');",
+            "    if (position) pm.environment.set('tmpPositionId', position.id);",
+            "  });",
+            "}"
+          ] } }]
+        },
+        {
+          "name": "Delete position",
+          "request": {
+            "method": "DELETE",
+            "url": { "raw": "{{baseUrl}}/api/v1/positions/{{tmpPositionId}}", "host": ["{{baseUrl}}"], "path": ["api", "v1", "positions", "{{tmpPositionId}}"] },
+            "description": "Deletes a position no employee assignment (current or past) refers to. Needs `positions.delete`.\n\n- **204**\n- **404**: no such position.\n- **409**: an employee holds or held it; make it inactive with Update position instead."
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 204', () => pm.response.to.have.status(204));"
+          ] } }]
+        }
+      ]
+    },
+    {
       "name": "Admin",
-      "description": "Roles, permissions and user access. Every request needs a `super_admin` token: log in with a user that `go run ./cmd/seed` created or promoted. If `accessToken` is empty (e.g. after Auth → Logout), the folder's pre-request script logs in once with `username` and `password` from the environment.\n\nThe requests run in order: they create the role `postman_test`, give it and an override to the logged-in user, then remove both again and delete the role. If a run stopped halfway, delete `postman_test` (and its users) before running again. Then they create the user `postman_user` (or reuse it on later runs: users can't be deleted), edit it, set its password and leave it deactivated.\n\nChanges reach a user's token at their next Refresh (at most 15 minutes).",
+      "description": "Roles, permissions and user access. Every request needs a `super_admin` token: log in with a user that `go run ./cmd/seed` created or promoted. If `accessToken` is empty (e.g. after Auth → Logout), the folder's pre-request script logs in once with `username` and `password` from the environment.\n\nThe requests run in order: they create the role `postman_test`, give it and an override to the logged-in user, then remove both again and delete the role. If a run stopped halfway, delete `postman_test` (and its users) before running again. Then they create the user `postman_user` (or reuse it on later runs: users can't be deleted) with the outlet and position from the Outlets and positions folder, change and end its jobs (dates in 2030, so every run gives the same result), edit it, set its password and leave it deactivated.\n\nChanges reach a user's token at their next Refresh (at most 15 minutes).",
       "event": [
         {
           "listen": "prerequest",
@@ -520,11 +778,15 @@
           "request": {
             "method": "GET",
             "url": { "raw": "{{baseUrl}}/api/v1/admin/users/{{userId}}", "host": ["{{baseUrl}}"], "path": ["api", "v1", "admin", "users", "{{userId}}"] },
-            "description": "The user with `roles`, `is_super_admin` (may do everything, whatever `permissions` says), `overrides` and `permissions` (effective: what goes into the user's next access token).\n\n- **200**\n- **404**: no such user."
+            "description": "The user with `roles`, `is_super_admin` (may do everything, whatever `permissions` says), `overrides`, `permissions` (effective: what goes into the user's next access token), `assignments` (current and planned jobs, main job first) and `job_history` (jobs that have ended, most recently ended first).\n\n- **200**\n- **404**: no such user."
           },
           "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
             "pm.test('status is 200', () => pm.response.to.have.status(200));",
-            "pm.test('shows two overrides', () => pm.expect(pm.response.json().overrides).to.have.lengthOf(2));"
+            "pm.test('shows two overrides', () => pm.expect(pm.response.json().overrides).to.have.lengthOf(2));",
+            "pm.test('has assignments and job_history', () => {",
+            "  pm.expect(pm.response.json().assignments).to.be.an('array');",
+            "  pm.expect(pm.response.json().job_history).to.be.an('array');",
+            "});"
           ] } }]
         },
         {
@@ -595,9 +857,9 @@
           "request": {
             "method": "POST",
             "header": [{ "key": "Content-Type", "value": "application/json" }],
-            "body": { "mode": "raw", "raw": "{\n  \"username\": \"postman_user\",\n  \"password\": \"postman-pass-1\",\n  \"full_name\": \"Postman User\",\n  \"employee_no\": \"POSTMAN-0001\",\n  \"hire_date\": \"2026-01-05\",\n  \"roles\": []\n}", "options": { "raw": { "language": "json" } } },
+            "body": { "mode": "raw", "raw": "{\n  \"username\": \"postman_user\",\n  \"password\": \"postman-pass-1\",\n  \"full_name\": \"Postman User\",\n  \"employee_no\": \"POSTMAN-0001\",\n  \"hire_date\": \"2026-01-05\",\n  \"roles\": [],\n  \"outlet_id\": {{outletId}},\n  \"position_id\": {{positionId}}\n}", "options": { "raw": { "language": "json" } } },
             "url": { "raw": "{{baseUrl}}/api/v1/admin/users", "host": ["{{baseUrl}}"], "path": ["api", "v1", "admin", "users"] },
-            "description": "Creates the employee record and the login in one step. `username`: 3 to 50 lowercase letters, digits, `.`, `-` or `_`. `password`: 8 to 72 characters. `hire_date` (YYYY-MM-DD) defaults to today; `roles` (role codes, not `super_admin`) defaults to none.\n\n- **201**: the user's access (as in Get user access).\n- **400**: a field is missing or invalid.\n- **409**: the username or employee number is already used.\n\nUsers can't be deleted (other rows refer to them); they are deactivated with Update user. So a second run of this request gets 409, and the test script then finds the existing `postman_user` and saves its id in `newUserId`."
+            "description": "Creates the employee record and the login in one step. `username`: 3 to 50 lowercase letters, digits, `.`, `-` or `_`. `password`: 8 to 72 characters. `hire_date` (YYYY-MM-DD) defaults to today; `roles` (role codes, not `super_admin`) defaults to none. `outlet_id` and `position_id` (optional, both or neither; null or missing for none) give the employee that job as their primary assignment from the hire date; both must be active. `outletId` and `positionId` come from the Outlets and positions folder.\n\n- **201**: the user's access (as in Get user access), with `assignments`.\n- **400**: a field is missing or invalid, only one of outlet and position, or an unknown or inactive outlet or position.\n- **409**: the username or employee number is already used.\n\nUsers can't be deleted (other rows refer to them); they are deactivated with Update user. So a second run of this request gets 409, and the test script then finds the existing `postman_user` and saves its id in `newUserId`."
           },
           "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
             "pm.test('status is 201, or 409 if an earlier run created it', () => pm.expect(pm.response.code).to.be.oneOf([201, 409]));",
@@ -605,6 +867,14 @@
             "  const user = pm.response.json();",
             "  pm.environment.set('newUserId', user.id);",
             "  pm.test('does not return the password', () => pm.expect(pm.response.text()).to.not.include('postman-pass-1'));",
+            "  pm.test('has the outlet and position as primary job', () => {",
+            "    pm.expect(user.assignments).to.have.lengthOf(1);",
+            "    const job = user.assignments[0];",
+            "    pm.expect(job.outlet_id).to.eql(Number(pm.environment.get('outletId')));",
+            "    pm.expect(job.position_id).to.eql(Number(pm.environment.get('positionId')));",
+            "    pm.expect(job.is_primary).to.be.true;",
+            "    pm.expect(job.valid_from).to.eql('2026-01-05');",
+            "  });",
             "} else {",
             "  pm.sendRequest({",
             "    url: pm.environment.get('baseUrl') + '/api/v1/admin/users',",
@@ -615,6 +885,136 @@
             "    if (user) pm.environment.set('newUserId', user.id);",
             "  });",
             "}"
+          ] } }]
+        },
+        {
+          "name": "Create user - outlet without position",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"username\": \"postman_half_job\",\n  \"password\": \"postman-pass-1\",\n  \"full_name\": \"Postman Half Job\",\n  \"employee_no\": \"POSTMAN-0002\",\n  \"outlet_id\": {{outletId}}\n}", "options": { "raw": { "language": "json" } } },
+            "url": { "raw": "{{baseUrl}}/api/v1/admin/users", "host": ["{{baseUrl}}"], "path": ["api", "v1", "admin", "users"] },
+            "description": "Expect 400: give both an outlet and a position, or neither. Nothing is created."
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 400', () => pm.response.to.have.status(400));",
+            "pm.test('says both or neither', () => pm.expect(pm.response.json().error).to.include('both an outlet and a position'));"
+          ] } }]
+        },
+        {
+          "name": "Add job - change main job",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"outlet_id\": {{outletId}},\n  \"position_id\": {{positionId}},\n  \"valid_from\": \"2030-01-01\",\n  \"is_primary\": true,\n  \"change_reason\": \"promotion\",\n  \"note\": \"Postman test\"\n}", "options": { "raw": { "language": "json" } } },
+            "url": { "raw": "{{baseUrl}}/api/v1/admin/users/{{newUserId}}/assignments", "host": ["{{baseUrl}}"], "path": ["api", "v1", "admin", "users", "{{newUserId}}", "assignments"] },
+            "description": "Gives the user a job (a position at an outlet) from `valid_from` (YYYY-MM-DD, default today; not before the hire date). `change_reason`: `hire`, `promotion`, `demotion`, `transfer`, `position_change`, `additional` or `other`. `note` is optional (up to 500 characters). The outlet and position must be active.\n\nWith `is_primary: true` it becomes the main job: every main job that still applies on `valid_from` ends then (`valid_to = valid_from`), or is removed if it starts that same day. With `false` it is an extra job and nothing else changes.\n\n- **201**: the user's access, with `assignments`.\n- **400**: a field is missing or invalid, start before the hire date, or an unknown or inactive outlet or position.\n- **404**: no such user.\n- **409**: a main job starting after `valid_from` is already planned, or the employee already has this position at this outlet in that period.\n\nHere the job from Create user ends on 2030-01-01 and this one starts then. On a later run the 2030 job is replaced, so the request can run again. The test script saves its id in `jobId`."
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 201', () => pm.response.to.have.status(201));",
+            "const jobs = pm.response.json().assignments || [];",
+            "const main = jobs.filter(j => j.is_primary && j.valid_to === null);",
+            "pm.test('exactly one open-ended main job, from 2030-01-01', () => {",
+            "  pm.expect(main).to.have.lengthOf(1);",
+            "  pm.expect(main[0].valid_from).to.eql('2030-01-01');",
+            "  pm.expect(main[0].valid_to).to.be.null;",
+            "  pm.expect(main[0].change_reason).to.eql('promotion');",
+            "  pm.expect(main[0].note).to.eql('Postman test');",
+            "});",
+            "pm.test('the old main job ends when the new one starts', () => {",
+            "  const old = jobs.find(j => j.is_primary && j.valid_from === '2026-01-05');",
+            "  pm.expect(old, 'job from Create user').to.be.an('object');",
+            "  pm.expect(old.valid_to).to.eql('2030-01-01');",
+            "});",
+            "if (main[0]) pm.environment.set('jobId', main[0].id);"
+          ] } }]
+        },
+        {
+          "name": "Add job - main job before a planned one",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"outlet_id\": {{outletId}},\n  \"position_id\": {{positionId}},\n  \"valid_from\": \"2029-01-01\",\n  \"is_primary\": true,\n  \"change_reason\": \"transfer\"\n}", "options": { "raw": { "language": "json" } } },
+            "url": { "raw": "{{baseUrl}}/api/v1/admin/users/{{newUserId}}/assignments", "host": ["{{baseUrl}}"], "path": ["api", "v1", "admin", "users", "{{newUserId}}", "assignments"] },
+            "description": "Expect 409: a main job starting on 2030-01-01 is already planned, so a main job from 2029 would overlap it. End or remove the planned one first. Nothing is changed."
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 409', () => pm.response.to.have.status(409));",
+            "pm.test('names the planned job', () => pm.expect(pm.response.json().error).to.include('2030-01-01'));"
+          ] } }]
+        },
+        {
+          "name": "Add job - same job twice",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"outlet_id\": {{outletId}},\n  \"position_id\": {{positionId}},\n  \"valid_from\": \"2030-06-01\",\n  \"is_primary\": false,\n  \"change_reason\": \"additional\"\n}", "options": { "raw": { "language": "json" } } },
+            "url": { "raw": "{{baseUrl}}/api/v1/admin/users/{{newUserId}}/assignments", "host": ["{{baseUrl}}"], "path": ["api", "v1", "admin", "users", "{{newUserId}}", "assignments"] },
+            "description": "Expect 409: the user already has this position at this outlet from 2030-01-01 (the EXCLUDE constraint of org.employee_assignments)."
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 409', () => pm.response.to.have.status(409));"
+          ] } }]
+        },
+        {
+          "name": "Add job - before hire date",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"outlet_id\": {{outletId}},\n  \"position_id\": {{positionId}},\n  \"valid_from\": \"2025-12-31\",\n  \"is_primary\": false,\n  \"change_reason\": \"additional\"\n}", "options": { "raw": { "language": "json" } } },
+            "url": { "raw": "{{baseUrl}}/api/v1/admin/users/{{newUserId}}/assignments", "host": ["{{baseUrl}}"], "path": ["api", "v1", "admin", "users", "{{newUserId}}", "assignments"] },
+            "description": "Expect 400: `postman_user` was hired on 2026-01-05, and a job can't start before the hire date."
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 400', () => pm.response.to.have.status(400));",
+            "pm.test('mentions the hire date', () => pm.expect(pm.response.json().error).to.include('hire date'));"
+          ] } }]
+        },
+        {
+          "name": "End job - before its start",
+          "request": {
+            "method": "PUT",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"valid_to\": \"2029-12-31\"\n}", "options": { "raw": { "language": "json" } } },
+            "url": { "raw": "{{baseUrl}}/api/v1/admin/users/{{newUserId}}/assignments/{{jobId}}/end", "host": ["{{baseUrl}}"], "path": ["api", "v1", "admin", "users", "{{newUserId}}", "assignments", "{{jobId}}", "end"] },
+            "description": "Expect 400: the job starts on 2030-01-01, so it can't end before that."
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 400', () => pm.response.to.have.status(400));"
+          ] } }]
+        },
+        {
+          "name": "End job",
+          "request": {
+            "method": "PUT",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"valid_to\": \"2031-01-01\"\n}", "options": { "raw": { "language": "json" } } },
+            "url": { "raw": "{{baseUrl}}/api/v1/admin/users/{{newUserId}}/assignments/{{jobId}}/end", "host": ["{{baseUrl}}"], "path": ["api", "v1", "admin", "users", "{{newUserId}}", "assignments", "{{jobId}}", "end"] },
+            "description": "Ends one of the user's jobs. `valid_to` (YYYY-MM-DD) is the first day without the job. Ending a job on its start date removes it, because it never applied: that is how a job entered by mistake is fixed. A job that has already ended can't be changed.\n\n- **200**: the user's access.\n- **400**: `valid_to` missing, invalid or before the start date.\n- **404**: no such user, or the job isn't theirs.\n- **409**: the job has already ended."
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 200', () => pm.response.to.have.status(200));",
+            "pm.test('the job ends on 2031-01-01', () => {",
+            "  const job = pm.response.json().assignments.find(j => j.id === Number(pm.environment.get('jobId')));",
+            "  pm.expect(job.valid_to).to.eql('2031-01-01');",
+            "});"
+          ] } }]
+        },
+        {
+          "name": "End job - on its start date removes it",
+          "request": {
+            "method": "PUT",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"valid_to\": \"2030-01-01\"\n}", "options": { "raw": { "language": "json" } } },
+            "url": { "raw": "{{baseUrl}}/api/v1/admin/users/{{newUserId}}/assignments/{{jobId}}/end", "host": ["{{baseUrl}}"], "path": ["api", "v1", "admin", "users", "{{newUserId}}", "assignments", "{{jobId}}", "end"] },
+            "description": "The job starts on 2030-01-01, so ending it then removes it."
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 200', () => pm.response.to.have.status(200));",
+            "pm.test('the job is gone', () => {",
+            "  const ids = pm.response.json().assignments.map(j => j.id);",
+            "  pm.expect(ids).to.not.include(Number(pm.environment.get('jobId')));",
+            "});"
           ] } }]
         },
         {

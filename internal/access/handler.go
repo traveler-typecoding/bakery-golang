@@ -45,6 +45,8 @@ func (h *Handler) RegisterRoutes(rg *gin.RouterGroup) {
 	rg.PUT("/users/:id/password", h.setPassword)
 	rg.PUT("/users/:id/roles", h.setUserRoles)
 	rg.PUT("/users/:id/permissions", h.setUserOverrides)
+	rg.POST("/users/:id/assignments", h.addAssignment)
+	rg.PUT("/users/:id/assignments/:assignmentId/end", h.endAssignment)
 }
 
 // Request bodies. Pointer fields tell a missing field apart from an empty
@@ -73,6 +75,9 @@ type (
 		EmployeeNo string   `json:"employee_no" binding:"required"`
 		HireDate   string   `json:"hire_date"` // YYYY-MM-DD, default today
 		Roles      []string `json:"roles"`     // optional, default none
+		// Optional first job: both, or neither (missing, null or 0).
+		OutletID   int64 `json:"outlet_id"`
+		PositionID int64 `json:"position_id"`
 	}
 	updateUserRequest struct {
 		Username    string `json:"username" binding:"required"`
@@ -81,6 +86,17 @@ type (
 	}
 	passwordRequest struct {
 		Password string `json:"password" binding:"required"`
+	}
+	addAssignmentRequest struct {
+		OutletID     int64  `json:"outlet_id" binding:"required"`
+		PositionID   int64  `json:"position_id" binding:"required"`
+		ValidFrom    string `json:"valid_from"` // YYYY-MM-DD, default today
+		IsPrimary    *bool  `json:"is_primary" binding:"required"`
+		ChangeReason string `json:"change_reason" binding:"required"`
+		Note         string `json:"note"`
+	}
+	endAssignmentRequest struct {
+		ValidTo string `json:"valid_to" binding:"required"` // YYYY-MM-DD, first day without the job
 	}
 )
 
@@ -232,7 +248,8 @@ func (h *Handler) getUser(c *gin.Context) {
 // POST /admin/users
 //
 //	{"username": "lucky", "password": "...", "full_name": "Lucky",
-//	 "employee_no": "EMP-0002", "hire_date": "2026-01-05", "roles": ["staff"]}
+//	 "employee_no": "EMP-0002", "hire_date": "2026-01-05", "roles": ["staff"],
+//	 "outlet_id": 1, "position_id": 2}
 //
 // -> 201 user access
 func (h *Handler) createUser(c *gin.Context) {
@@ -244,6 +261,7 @@ func (h *Handler) createUser(c *gin.Context) {
 	ua, err := h.svc.CreateUser(c.Request.Context(), actorID(c), CreateUserInput{
 		Username: req.Username, Password: req.Password, FullName: req.FullName,
 		EmployeeNo: req.EmployeeNo, HireDate: req.HireDate, Roles: req.Roles,
+		OutletID: req.OutletID, PositionID: req.PositionID,
 	})
 	if err != nil {
 		fail(c, "create user", err)
@@ -323,6 +341,56 @@ func (h *Handler) setUserOverrides(c *gin.Context) {
 	ua, err := h.svc.SetUserOverrides(c.Request.Context(), actorID(c), id, *req.Overrides)
 	if err != nil {
 		fail(c, "set user overrides", err)
+		return
+	}
+	c.JSON(http.StatusOK, userAccessResponse{UserAccess: ua, RequestID: reqID(c)})
+}
+
+// POST /admin/users/:id/assignments  -> 201 user access
+//
+//	{"outlet_id": 1, "position_id": 2, "valid_from": "2026-07-01",
+//	 "is_primary": true, "change_reason": "promotion", "note": "..."}
+//
+// A main job (is_primary) replaces the current main job from valid_from.
+func (h *Handler) addAssignment(c *gin.Context) {
+	id, ok := pathID(c)
+	if !ok {
+		return
+	}
+	var req addAssignmentRequest
+	if !bind(c, &req, "outlet_id, position_id, is_primary and change_reason are required") {
+		return
+	}
+	ua, err := h.svc.AddAssignment(c.Request.Context(), actorID(c), id, AddAssignmentInput{
+		OutletID: req.OutletID, PositionID: req.PositionID, ValidFrom: req.ValidFrom,
+		IsPrimary: *req.IsPrimary, ChangeReason: req.ChangeReason, Note: req.Note,
+	})
+	if err != nil {
+		fail(c, "add assignment", err)
+		return
+	}
+	c.JSON(http.StatusCreated, userAccessResponse{UserAccess: ua, RequestID: reqID(c)})
+}
+
+// PUT /admin/users/:id/assignments/:assignmentId/end  {"valid_to": "2026-07-01"}
+// Ending a job on its start date removes it.
+func (h *Handler) endAssignment(c *gin.Context) {
+	id, ok := pathID(c)
+	if !ok {
+		return
+	}
+	assignmentID, err := strconv.ParseInt(c.Param("assignmentId"), 10, 64)
+	if err != nil || assignmentID <= 0 {
+		apierror.Abort(c, http.StatusBadRequest, "assignment id must be a positive number")
+		return
+	}
+	var req endAssignmentRequest
+	if !bind(c, &req, "valid_to is required") {
+		return
+	}
+	ua, err := h.svc.EndAssignment(c.Request.Context(), id, assignmentID, req.ValidTo)
+	if err != nil {
+		fail(c, "end assignment", err)
 		return
 	}
 	c.JSON(http.StatusOK, userAccessResponse{UserAccess: ua, RequestID: reqID(c)})

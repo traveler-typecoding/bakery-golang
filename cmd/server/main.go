@@ -16,6 +16,7 @@ import (
 	"bakery-golang/internal/auth"
 	"bakery-golang/internal/config"
 	"bakery-golang/internal/database"
+	"bakery-golang/internal/org"
 	"bakery-golang/internal/requestid"
 	"bakery-golang/internal/server"
 )
@@ -60,6 +61,7 @@ func run() error {
 		Auth:   authService,
 		Tokens: tokens,
 		Access: accessService,
+		Org:    org.NewService(org.NewRepository(db)),
 	})
 	if err != nil {
 		return err
