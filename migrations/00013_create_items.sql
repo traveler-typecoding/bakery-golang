@@ -19,6 +19,10 @@ CREATE TABLE inventory.items (
     CHECK (NOT is_sellable OR selling_price IS NOT NULL)
 );
 CREATE INDEX idx_items_type ON inventory.items(item_type) WHERE is_active;
+-- Foreign-key columns: "items in this category / with this unit", and the
+-- check PostgreSQL runs before deleting a category or a unit.
+CREATE INDEX idx_items_category  ON inventory.items(category_id);
+CREATE INDEX idx_items_base_unit ON inventory.items(base_unit_id);
 
 -- +goose Down
 DROP TABLE IF EXISTS inventory.items;

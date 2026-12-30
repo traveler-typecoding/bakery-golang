@@ -14,18 +14,20 @@ import (
 	"bakery-golang/internal/apierror"
 	"bakery-golang/internal/auth"
 	"bakery-golang/internal/config"
+	"bakery-golang/internal/inventory"
 	"bakery-golang/internal/org"
 	"bakery-golang/internal/requestid"
 )
 
 // Deps are the services the routes need. main.go builds them.
 type Deps struct {
-	Config config.Config
-	DB     *pgxpool.Pool
-	Auth   *auth.Service
-	Tokens *auth.TokenManager
-	Access *access.Service
-	Org    *org.Service
+	Config    config.Config
+	DB        *pgxpool.Pool
+	Auth      *auth.Service
+	Tokens    *auth.TokenManager
+	Access    *access.Service
+	Org       *org.Service
+	Inventory *inventory.Service
 }
 
 // NewRouter returns the HTTP handler for the whole API.
@@ -38,6 +40,10 @@ type Deps struct {
 //	     /api/v1/admin/...       roles, permissions, user access (super_admin only)
 //	     /api/v1/outlets/...     outlets (outlets.* permissions)
 //	     /api/v1/positions/...   positions (positions.* permissions)
+//	     /api/v1/suppliers/...   suppliers (suppliers.* permissions)
+//	     /api/v1/units/...       units of measure (units.* permissions)
+//	     /api/v1/item-categories/... item categories (item_categories.* permissions)
+//	     /api/v1/items/...       items (items.* permissions)
 func NewRouter(d Deps) (*gin.Engine, error) {
 	r := gin.New()
 	// requestid first so the access log and recovery can use the ID. Recovery
@@ -67,6 +73,7 @@ func NewRouter(d Deps) (*gin.Engine, error) {
 
 	// Business data: one permission check per route (super_admin always passes).
 	org.NewHandler(d.Org).RegisterRoutes(api.Group("", requireAuth))
+	inventory.NewHandler(d.Inventory).RegisterRoutes(api.Group("", requireAuth))
 
 	return r, nil
 }

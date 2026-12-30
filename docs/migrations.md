@@ -1,6 +1,6 @@
 # Database migrations: reference
 
-Describes every file in `migrations/` as of version **00027**.
+Describes every file in `migrations/` as of version **00028**.
 Database: PostgreSQL 16. Migration tool: [goose](https://github.com/pressly/goose).
 Update this document whenever you add a migration.
 
@@ -24,7 +24,7 @@ Update this document whenever you add a migration.
 |---|---|---|
 | `org` | Company structure: outlets, jobs, people | outlets, positions, employees, employee_assignments, view employee_current_assignment |
 | `auth` | Login and permissions | roles, users, user_roles, sessions, permissions, role_permissions, user_permissions |
-| `inventory` | What is stocked, how it is made, how it moves | units, item_categories, suppliers, items, recipes, recipe_lines, stock_movements |
+| `inventory` | What is stocked, how it is made, how it moves | units, item_categories, suppliers, items, supplier_items, recipes, recipe_lines, stock_movements |
 | `sales` | POS and customers | tax_rates, customers, sales, sale_lines, payments, refunds, refund_lines |
 | `public` | PostgreSQL default | extension btree_gist, goose_db_version |
 
@@ -59,6 +59,7 @@ Update this document whenever you add a migration.
 | 00025 | `00025_create_permissions.sql` | auth | `permissions` | 00002 |
 | 00026 | `00026_create_role_permissions.sql` | auth | `role_permissions` | 00006, 00007, 00025 |
 | 00027 | `00027_create_user_permissions.sql` | auth | `user_permissions` | 00007, 00025 |
+| 00028 | `00028_create_supplier_items.sql` | inventory | `supplier_items` | 00007, 00012, 00013 |
 
 `goose down` reverses them in the opposite order. Every Down step drops only what its Up step created.
 
@@ -79,6 +80,8 @@ erDiagram
     permissions ||--o{ user_permissions : "granted to user"
     item_categories ||--o{ items : "groups"
     units ||--o{ items : "base unit of"
+    suppliers ||--o{ supplier_items : "supplies"
+    items ||--o{ supplier_items : "bought from"
     items ||--o{ recipes : "is output of"
     recipes ||--|{ recipe_lines : "contains"
     items ||--o{ recipe_lines : "is input in"
@@ -95,7 +98,7 @@ erDiagram
     sale_lines ||--o{ refund_lines : "returned as"
 ```
 
-Not drawn, to keep the diagram readable: `created_by` / `granted_by` / `requested_by` / `decided_by` / `completed_by` / `cancelled_by` columns pointing to `auth.users`, and `suppliers` and `tax_rates`, which have no foreign keys yet (`items.tax_rate_code` matches `tax_rates.code` by value).
+Not drawn, to keep the diagram readable: `created_by` / `granted_by` / `requested_by` / `decided_by` / `completed_by` / `cancelled_by` columns pointing to `auth.users`, and `tax_rates`, which has no foreign keys (`items.tax_rate_code` matches `tax_rates.code` by value).
 
 ---
 
@@ -231,13 +234,20 @@ Units of measure and their conversion to a base unit per dimension.
 | name | text | required |
 | dimension | text | required; one of `mass`, `volume`, `count` |
 | to_base | numeric(18,6) | required, > 0; e.g. g = 1, kg = 1000 |
+| is_active | boolean | required, default `true` |
+
+An inactive unit stays on the items that already use it (history), but the backend refuses it for a new item or an item that changes to it. Once any item uses a unit, the backend also refuses to change its `dimension` or `to_base` (the items' stock is counted in it); add a new unit instead.
 
 ## 00011 · `inventory.item_categories`
 
 | Column | Type | Rules |
 |---|---|---|
 | id | bigint | PK, identity |
+| code | text | required, unique; e.g. `BRD`, `FLR`. The backend stores it in upper case. |
 | name | text | required, unique |
+| is_active | boolean | required, default `true` |
+
+Like units: an inactive category stays on the items that already have it, but the backend refuses it for a new item or an item that changes to it.
 
 ## 00012 · `inventory.suppliers`
 
@@ -246,11 +256,17 @@ May move to a `purchasing` schema in the purchasing phase.
 | Column | Type | Rules |
 |---|---|---|
 | id | bigint | PK, identity |
+| code | text | required, unique; e.g. `TPG`. The backend stores it in upper case. |
 | name | text | required |
 | phone | text | |
 | email | text | |
 | address | text | |
+| contact_name | text | the PIC (person in charge) at the supplier |
+| contact_phone | text | the PIC's phone; `phone` is the company's |
+| notes | text | free text |
 | is_active | boolean | required, default `true` |
+
+A supplier linked to items (`supplier_items`, 00028) can't be deleted; make it inactive instead. An inactive supplier stays on the items already linked to it, but the backend refuses it for new links.
 
 ## 00013 · `inventory.items`
 
@@ -273,7 +289,9 @@ Everything stocked or sold: raw materials, semi-finished goods, finished goods, 
 | created_at | timestamptz | required, default `now()` |
 | updated_at | timestamptz | required, default `now()` |
 
-Index: `idx_items_type (item_type) WHERE is_active`.
+Indexes: `idx_items_type (item_type) WHERE is_active`, `idx_items_category (category_id)`, `idx_items_base_unit (base_unit_id)`. The last two serve "items in this category / with this unit" and the check PostgreSQL runs before deleting a category or a unit.
+
+The backend refuses to change `base_unit_id` once stock movements, recipes (as output or ingredient) or sale lines refer to the item, because their quantities are in that unit.
 
 ## 00014 · `inventory.recipes`
 
@@ -323,7 +341,7 @@ Append-only stock ledger. **Never UPDATE or DELETE rows**; corrections are new r
 | created_by | bigint | FK → `auth.users(id)` |
 | created_at | timestamptz | required, default `now()` |
 
-Indexes: `idx_stock_mov_lookup (outlet_id, item_id, created_at)`, `idx_stock_mov_ref (reference_type, reference_id)`.
+Indexes: `idx_stock_mov_lookup (outlet_id, item_id, created_at)`, `idx_stock_mov_ref (reference_type, reference_id)`, `idx_stock_mov_item (item_id)`. The last serves "has this item ever moved?" (the backend's in-use check) and the check PostgreSQL runs before deleting an item; `idx_stock_mov_lookup` starts with `outlet_id`, so it can't.
 
 Stock on hand is calculated by the backend, with `sum(qty_change)` grouped by outlet and item (query in the migration's comment). There is no view.
 
@@ -542,6 +560,28 @@ WHERE up.effect = 'allow'
         JOIN auth.user_roles ur ON ur.role_id = rp.role_id
         WHERE ur.user_id = $1 AND rp.permission_id = p.id));
 ```
+
+## 00028 · `inventory.supplier_items`
+
+Which suppliers the bakery can buy each item from. This is a catalog, not purchase history: what was actually bought, when and at what price will come from purchase orders and goods receipts in the purchasing phase.
+
+| Column | Type | Rules |
+|---|---|---|
+| id | bigint | PK, identity |
+| supplier_id | bigint | required, FK → `inventory.suppliers(id)`; a supplier with links can't be deleted |
+| item_id | bigint | required, FK → `inventory.items(id)` |
+| supplier_sku | text | "Supplier's item code": the supplier's own number for the item, e.g. from their price list (`BGS-1001`); typed in, not built from our codes |
+| is_preferred | boolean | required, default `false`; the item's main supplier |
+| note | text | |
+| created_by | bigint | FK → `auth.users(id)` |
+| created_at | timestamptz | required, default `now()` |
+
+Unique: `(supplier_id, item_id)`, which also serves "items of supplier X". Indexes: `idx_supplier_items_item (item_id)`; `uq_supplier_items_preferred (item_id) WHERE is_preferred`, so an item has at most one main supplier.
+
+The backend:
+- only links active suppliers; a link to a supplier made inactive later stays;
+- unmarks the old main supplier in the same transaction when another becomes main (it locks the item row first);
+- deletes an item's links together with the item, in one transaction, when an unused item is deleted.
 
 ---
 

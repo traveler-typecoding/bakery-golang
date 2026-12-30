@@ -28,6 +28,10 @@ CREATE TABLE inventory.stock_movements (
 );
 CREATE INDEX idx_stock_mov_lookup ON inventory.stock_movements(outlet_id, item_id, created_at);
 CREATE INDEX idx_stock_mov_ref    ON inventory.stock_movements(reference_type, reference_id);
+-- item_id on its own: "has this item ever moved?" (the backend's in-use check)
+-- and the check PostgreSQL runs before deleting an item. idx_stock_mov_lookup
+-- starts with outlet_id, so it can't serve these.
+CREATE INDEX idx_stock_mov_item   ON inventory.stock_movements(item_id);
 
 -- +goose Down
 DROP TABLE IF EXISTS inventory.stock_movements;

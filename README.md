@@ -19,6 +19,7 @@ migrations. Orchestrated by the `bakery-infra` repo.
 │   ├── server/router.go      # every route, grouped under /api/v1
 │   ├── access/               # super admin API: roles, permissions, user access
 │   ├── org/                  # outlets and positions API (outlets.* / positions.* permissions)
+│   ├── inventory/            # suppliers, units, item categories, items API (suppliers.* / units.* / item_categories.* / items.*)
 │   └── auth/                 # login, refresh, logout, JWT middleware
 │       ├── handler.go        #   HTTP: read request, write JSON
 │       ├── service.go        #   rules: password check, sessions, tokens
@@ -169,6 +170,96 @@ matching permission; `super_admin` passes every check.
   no `ON DELETE CASCADE`, so an outlet with employee assignments, sales or
   stock movements (or a position anyone held) gives `409`. Make it inactive instead.
 
+### Inventory API
+
+Managed in `internal/inventory`: suppliers, units of measure, item
+categories and items. Every route needs a logged-in user with the matching
+permission (`suppliers.*`, `units.*`, `item_categories.*`, `items.*`);
+`super_admin` passes every check.
+
+| Method | Path | Permission | Body | Result |
+|---|---|---|---|---|
+| GET | `/api/v1/suppliers` | `suppliers.read` | | `200 {"suppliers": [{id, code, name, phone, email, address, contact_name, contact_phone, notes, is_active}]}` |
+| POST | `/api/v1/suppliers` | `suppliers.create` | `{"code": "TPG", "name", "phone"?, "email"?, "address"?, "contact_name"?, "contact_phone"?, "notes"?}` | `201` supplier (active); `409` code exists |
+| GET | `/api/v1/suppliers/:id` | `suppliers.read` | | `200` supplier |
+| PUT | `/api/v1/suppliers/:id` | `suppliers.update` | the POST fields + `"is_active"` | `200` supplier; `409` code used by another supplier |
+| DELETE | `/api/v1/suppliers/:id` | `suppliers.delete` | | `204`; `409` while linked to items |
+| GET | `/api/v1/suppliers/:id/items` | `suppliers.read` | | `200 {"items": [{link_id, item_id, sku, name, item_is_active, supplier_sku, is_preferred}]}` |
+| GET | `/api/v1/units` | `units.read` | | `200 {"units": [{id, code, name, dimension, to_base, is_active, item_count}]}` |
+| POST | `/api/v1/units` | `units.create` | `{"code": "kg", "name": "Kilogram", "dimension": "mass", "to_base": "1000"}` | `201` unit (active); `409` code exists |
+| GET | `/api/v1/units/:id` | `units.read` | | `200` unit |
+| PUT | `/api/v1/units/:id` | `units.update` | `{"code", "name", "dimension", "to_base", "is_active"}` | `200` unit; `409` changing `dimension`/`to_base` while items use it |
+| DELETE | `/api/v1/units/:id` | `units.delete` | | `204`; `409` while items use it |
+| GET | `/api/v1/item-categories` | `item_categories.read` | | `200 {"item_categories": [{id, code, name, is_active, item_count}]}` |
+| POST | `/api/v1/item-categories` | `item_categories.create` | `{"code": "BRD", "name": "Bread"}` | `201` category (active); `409` code or name exists |
+| GET | `/api/v1/item-categories/:id` | `item_categories.read` | | `200` category |
+| PUT | `/api/v1/item-categories/:id` | `item_categories.update` | `{"code", "name", "is_active"}` | `200` category |
+| DELETE | `/api/v1/item-categories/:id` | `item_categories.delete` | | `204`; `409` while items use it |
+| GET | `/api/v1/items` | `items.read` | | `200 {"items": [item]}` |
+| GET | `/api/v1/items/options` | `items.read` | | `200 {"units": [{id, code, name, dimension, is_active}], "categories": [{id, code, name, is_active}], "suppliers": [{id, name, is_active}]}` |
+| POST | `/api/v1/items` | `items.create` | `{"sku", "name", "item_type", "category_id"?, "base_unit_id", "is_sellable", "selling_price"?, "tax_rate_code"?, "shelf_life_days"?, "reorder_level"?}` | `201` item (active); `409` SKU exists |
+| GET | `/api/v1/items/:id` | `items.read` | | `200` item + `in_use` |
+| PUT | `/api/v1/items/:id` | `items.update` | the POST fields + `"is_active"` | `200` item + `in_use`; `409` changing the base unit of an item in use |
+| DELETE | `/api/v1/items/:id` | `items.delete` | | `204` (its supplier links go too); `409` while recipes, stock movements or sale lines refer to it |
+| GET | `/api/v1/items/:id/suppliers` | `items.read` | | `200 {"suppliers": [link]}`, main supplier first |
+| POST | `/api/v1/items/:id/suppliers` | `items.update` | `{"supplier_id", "supplier_sku"?, "is_preferred", "note"?}` | `201 {"suppliers": [link]}`; `400` unknown or inactive supplier; `409` already linked |
+| PUT | `/api/v1/items/:id/suppliers/:linkId` | `items.update` | `{"supplier_sku"?, "is_preferred", "note"?}` | `200 {"suppliers": [link]}` |
+| DELETE | `/api/v1/items/:id/suppliers/:linkId` | `items.update` | | `204` |
+
+An item is `{id, sku, name, item_type, category_id, category_name, base_unit_id, base_unit_code, base_unit_name, is_sellable, selling_price, tax_rate_code, shelf_life_days, reorder_level, is_active, created_at, updated_at}`.
+
+A supplier link is `{id, supplier_id, supplier_code, supplier_name, supplier_is_active, supplier_sku, is_preferred, note, created_at}`.
+
+- **Suppliers of an item** (`inventory.supplier_items`) say where the bakery
+  can buy it, not what was bought (that comes with purchase orders). Only
+  active suppliers can be linked; a link stays when its supplier is made
+  inactive later. `is_preferred: true` makes it the item's main supplier and
+  unmarks the previous one. The links belong to the item, so they need
+  `items.update`, and deleting an unused item deletes them too. A supplier
+  with links can't be deleted (`409`).
+- **Suppliers:** `phone`, `email` and `address` are the company's;
+  `contact_name` and `contact_phone` are its one PIC (person in charge).
+  `notes` is up to 1000 characters.
+- **Supplier's item code** (`supplier_sku` on a link, up to 50 characters,
+  optional) is the supplier's own number for the item, e.g. from their price
+  list (`BGS-1001`), for purchase orders later. It can't be derived from our
+  codes, so it's typed in; leave it empty when the supplier has none. The
+  link's `note` is up to 500 characters.
+- **Supplier and category codes** follow the outlet code rule: 2 to 20
+  letters, digits, `-` or `_`, stored in upper case (`tpg` becomes `TPG`),
+  unique, editable. Category names are unique too; the `409` says whether
+  the code or the name is taken.
+- **Decimals** (`to_base`, `selling_price`, `reorder_level`) are strings in
+  responses, at the column's scale (`"1000.000000"`, `"15000.00"`), so no
+  precision is lost. Requests may send a string or a number. They must be
+  at least 0 (`to_base` greater than 0) and fit the column: `to_base` up to
+  6 decimal places, `selling_price` 2, `reorder_level` 4. More decimals are a
+  `400`, not rounded.
+- **Units:** codes are 1 to 20 lowercase letters, digits or `_`, starting
+  with a letter (`KG` becomes `kg`). `dimension` is `mass`, `volume` or
+  `count`; `to_base` says how many of the dimension's smallest unit (g, ml,
+  pcs) one unit is. Once an item uses a unit, its `dimension` and `to_base`
+  can't change (`409`); the code, name and active flag can.
+- **Items:** SKUs are 2 to 40 letters, digits, `.`, `-` or `_`, stored in upper
+  case. `item_type` is `raw_material`, `semi_finished`, `finished_good` or
+  `packaging`. `selling_price` is required when `is_sellable` is true.
+  `category_id` `null` (or missing) means no category. `shelf_life_days` is
+  1 to 3650. A non-empty `tax_rate_code` must exist in `sales.tax_rates`; the
+  app doesn't edit it yet. `PUT` replaces every field: a missing optional
+  field clears it.
+- **Inactive units and categories** can't be chosen for a new item or for an
+  item that changes to them (`400`), but an item keeps the one it already
+  has. `/items/options` lists every unit and category with `is_active`, so the
+  item pages need only `items.*`, not `units.read` or `item_categories.read`.
+- **Base unit lock:** `in_use` is true once stock movements, recipes or sale
+  lines refer to the item. Their quantities are in its base unit, so the
+  base unit can't change any more (`409`) and the item can't be deleted.
+  These checks run inside the write's transaction with row locks, so a
+  concurrent stock movement can't slip in between.
+- Lists include inactive rows and are sorted by name. Supplier, unit and
+  category names are up to 100 characters; supplier phone 3 to 30 digits,
+  spaces or `+ - ( ) .`; email a plain address; address up to 500.
+
 Try it (backend on port 8080, `-c`/`-b` keep the cookie between calls):
 
 ```cmd
@@ -186,14 +277,16 @@ Send button). In the browser, find it under DevTools → Application → Cookies
 Import both files from [`postman/`](postman/):
 
 - `bakery-api.postman_collection.json`: Health, Auth (Login, Me, Refresh),
-  Logout), negative cases, Outlets and positions, and Admin (roles, permissions, user access; needs a
+  Logout), negative cases, Outlets and positions, Inventory (suppliers, units,
+  item categories, items), and Admin (roles, permissions, user access; needs a
   `super_admin` login and logs in again by itself after Logout), with test
   scripts. Login and Refresh save the access token in `accessToken`; the other
   requests send it as a Bearer token.
 - `bakery-local.postman_environment.json`: `baseUrl` (`http://localhost:8080`,
   or `http://localhost:4200` to go through nginx), `username` (`owner`),
   `password`, `accessToken`, `roleId`/`userId`/`newUserId`/`jobId` (set by the Admin requests) and
-  `outletId`/`positionId`/`tmpOutletId`/`tmpPositionId` (set by Outlets and positions).
+  `outletId`/`positionId`/`tmpOutletId`/`tmpPositionId` (set by Outlets and positions) and
+  `supplierId`/`linkSupplierId`/`unitId`/`tmpUnitId`/`categoryId`/`itemId`/`supplierLinkId` (set by Inventory).
 
 Select the **Bakery Local** environment and set the *current value* of
 `password` (current values stay on your machine; don't put a real password in

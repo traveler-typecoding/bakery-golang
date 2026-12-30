@@ -24,6 +24,10 @@ var Resources = []string{
 	"outlets",
 	"positions",
 	"employees",
+	"suppliers",
+	"units",
+	"item_categories",
+	"items",
 }
 
 // PermissionCode is how a permission appears in the access token and in the

@@ -602,6 +602,675 @@
       ]
     },
     {
+      "name": "Inventory",
+      "description": "Suppliers, units of measure, item categories and items. Each request needs its own permission (`suppliers.*`, `units.*`, `item_categories.*`, `items.*`); a `super_admin` passes every check. If `accessToken` is empty (e.g. after Auth → Logout), the folder's pre-request script logs in once with `username` and `password` from the environment.\n\nThe requests create the unit `postman_kg`, the category `Postman Category` and the item `POSTMAN-ITEM` (or reuse the unit and category on later runs), check that a unit or category used by an item can't be deleted and that a used unit keeps its conversion, then delete the item again. They link the supplier `Postman Link Supplier` to the item (add, change, remove, add again, deactivate), check that a linked supplier can't be deleted and that Delete item removes the item's links, then delete that supplier. They also create and delete a supplier and the unit `postman_tmp` (made inactive first, to check that new items can't use it).\n\nDecimals (`to_base`, `selling_price`, `reorder_level`) come back as strings, e.g. `\"1000.000000\"`.",
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "// Runs before every request in this folder. After Auth → Logout (e.g. in the",
+              "// Collection Runner) accessToken is empty, so log in once with username/password.",
+              "if (!pm.environment.get('accessToken')) {",
+              "  pm.sendRequest({",
+              "    url: pm.environment.get('baseUrl') + '/api/v1/auth/login',",
+              "    method: 'POST',",
+              "    header: { 'Content-Type': 'application/json' },",
+              "    body: {",
+              "      mode: 'raw',",
+              "      raw: JSON.stringify({",
+              "        username: pm.environment.get('username'),",
+              "        password: pm.environment.get('password'),",
+              "      }),",
+              "    },",
+              "  }, (err, res) => {",
+              "    if (!err && res.code === 200) {",
+              "      pm.environment.set('accessToken', res.json().access_token);",
+              "    }",
+              "  });",
+              "}"
+            ]
+          }
+        }
+      ],
+      "item": [
+        {
+          "name": "List suppliers",
+          "request": {
+            "method": "GET",
+            "url": { "raw": "{{baseUrl}}/api/v1/suppliers", "host": ["{{baseUrl}}"], "path": ["api", "v1", "suppliers"] },
+            "description": "Every supplier, active and inactive, by name: `id`, `name`, `phone`, `email`, `address` (`\"\"` when not set), `is_active`. Needs `suppliers.read`.\n\n- **200** `{\"suppliers\": [...]}`\n- **403**: no `suppliers.read`."
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 200', () => pm.response.to.have.status(200));",
+            "pm.test('has suppliers and request_id', () => {",
+            "  pm.expect(pm.response.json().suppliers).to.be.an('array');",
+            "  pm.expect(pm.response.json().request_id).to.be.a('string');",
+            "});"
+          ] } }]
+        },
+        {
+          "name": "Create supplier",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"code\": \"postman-sup\",\n  \"name\": \"Postman Supplier\",\n  \"phone\": \"+62 21-555 0101\",\n  \"email\": \"sales@postman.example\",\n  \"address\": \"Jl. Postman 3\",\n  \"contact_name\": \"Budi Santoso\",\n  \"contact_phone\": \"0812-3456-7890\",\n  \"notes\": \"Delivers on Monday and Thursday\"\n}", "options": { "raw": { "language": "json" } } },
+            "url": { "raw": "{{baseUrl}}/api/v1/suppliers", "host": ["{{baseUrl}}"], "path": ["api", "v1", "suppliers"] },
+            "description": "Adds an active supplier. Needs `suppliers.create`. `code`: 2 to 20 letters, digits, `-` or `_`, unique, stored in upper case (`postman-sup` becomes `POSTMAN-SUP`). `name`: up to 100 characters. Optional: `phone` (3 to 30 digits, spaces or `+ - ( ) .`), `email` (a plain address), `address` (up to 500), the PIC's `contact_name` (up to 100) and `contact_phone`, and `notes` (up to 1000).\n\n- **201**: the supplier.\n- **400**: invalid field.\n- **409**: the code already exists.\n\nThe test script saves the id in `supplierId`; Delete supplier removes it again."
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 201, or 409 if a stopped run left it', () => pm.expect(pm.response.code).to.be.oneOf([201, 409]));",
+            "if (pm.response.code === 409) {",
+            "  pm.sendRequest({",
+            "    url: pm.environment.get('baseUrl') + '/api/v1/suppliers',",
+            "    header: { Authorization: 'Bearer ' + pm.environment.get('accessToken') },",
+            "  }, (err, res) => {",
+            "    const left = res.json().suppliers.find(x => x.code === 'POSTMAN-SUP');",
+            "    if (left) pm.environment.set('supplierId', left.id);",
+            "  });",
+            "  return;",
+            "}",
+            "const s = pm.response.json();",
+            "pm.environment.set('supplierId', s.id);",
+            "pm.test('active, code upper case, fields saved', () => {",
+            "  pm.expect(s.is_active).to.be.true;",
+            "  pm.expect(s.code).to.eql('POSTMAN-SUP');",
+            "  pm.expect(s.email).to.eql('sales@postman.example');",
+            "  pm.expect(s.contact_name).to.eql('Budi Santoso');",
+            "  pm.expect(s.notes).to.eql('Delivers on Monday and Thursday');",
+            "});"
+          ] } }]
+        },
+        {
+          "name": "Create supplier - bad email",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"code\": \"POSTMAN-BAD\",\n  \"name\": \"Postman Supplier\",\n  \"email\": \"not an email\"\n}", "options": { "raw": { "language": "json" } } },
+            "url": { "raw": "{{baseUrl}}/api/v1/suppliers", "host": ["{{baseUrl}}"], "path": ["api", "v1", "suppliers"] },
+            "description": "Expect 400: the email isn't a valid address. Nothing is created."
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 400', () => pm.response.to.have.status(400));",
+            "pm.test('names the field', () => pm.expect(pm.response.json().error).to.include('email'));"
+          ] } }]
+        },
+        {
+          "name": "Update supplier",
+          "request": {
+            "method": "PUT",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"code\": \"POSTMAN-SUP\",\n  \"name\": \"Postman Supplier (test)\",\n  \"phone\": \"\",\n  \"email\": \"sales@postman.example\",\n  \"address\": \"Jl. Postman 3\",\n  \"contact_name\": \"Budi Santoso\",\n  \"notes\": \"Delivers on Monday and Thursday\",\n  \"is_active\": false\n}", "options": { "raw": { "language": "json" } } },
+            "url": { "raw": "{{baseUrl}}/api/v1/suppliers/{{supplierId}}", "host": ["{{baseUrl}}"], "path": ["api", "v1", "suppliers", "{{supplierId}}"] },
+            "description": "Replaces every field. Needs `suppliers.update`. `code`, `name` and `is_active` are required; a missing or empty `phone`, `email` or `address` clears it.\n\n- **200**: the supplier.\n- **400**: a field is missing or invalid.\n- **404**: no such supplier."
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 200', () => pm.response.to.have.status(200));",
+            "pm.test('saved', () => {",
+            "  const s = pm.response.json();",
+            "  pm.expect(s.name).to.eql('Postman Supplier (test)');",
+            "  pm.expect(s.phone).to.eql('');",
+            "  pm.expect(s.contact_phone).to.eql('');",
+            "  pm.expect(s.contact_name).to.eql('Budi Santoso');",
+            "  pm.expect(s.is_active).to.be.false;",
+            "});"
+          ] } }]
+        },
+        {
+          "name": "Delete supplier",
+          "request": {
+            "method": "DELETE",
+            "url": { "raw": "{{baseUrl}}/api/v1/suppliers/{{supplierId}}", "host": ["{{baseUrl}}"], "path": ["api", "v1", "suppliers", "{{supplierId}}"] },
+            "description": "Deletes a supplier. Needs `suppliers.delete`. Nothing refers to suppliers yet; once purchase orders do, a supplier with orders gives 409.\n\n- **204**\n- **404**: no such supplier."
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 204', () => pm.response.to.have.status(204));"
+          ] } }]
+        },
+        {
+          "name": "List units",
+          "request": {
+            "method": "GET",
+            "url": { "raw": "{{baseUrl}}/api/v1/units", "host": ["{{baseUrl}}"], "path": ["api", "v1", "units"] },
+            "description": "Every unit, active and inactive, by name: `id`, `code`, `name`, `dimension`, `to_base` (a decimal string), `is_active`, `item_count`. Needs `units.read`.\n\n- **200** `{\"units\": [...]}`"
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 200', () => pm.response.to.have.status(200));",
+            "pm.test('has units', () => pm.expect(pm.response.json().units).to.be.an('array'));"
+          ] } }]
+        },
+        {
+          "name": "Create unit",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"code\": \"POSTMAN_KG\",\n  \"name\": \"Postman Kilogram\",\n  \"dimension\": \"mass\",\n  \"to_base\": 1000\n}", "options": { "raw": { "language": "json" } } },
+            "url": { "raw": "{{baseUrl}}/api/v1/units", "host": ["{{baseUrl}}"], "path": ["api", "v1", "units"] },
+            "description": "Adds an active unit. Needs `units.create`. `code`: 1 to 20 lowercase letters, digits or `_`, starting with a letter (`POSTMAN_KG` becomes `postman_kg`). `dimension`: `mass`, `volume` or `count`. `to_base`: how many g, ml or pcs one unit is; greater than 0, up to 6 decimal places, as a number or a string.\n\n- **201**: the unit.\n- **400**: invalid field.\n- **409**: the code already exists.\n\nThe test script saves the id in `unitId`; on a later run (409) it finds the existing unit instead."
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 201, or 409 if an earlier run created it', () => pm.expect(pm.response.code).to.be.oneOf([201, 409]));",
+            "if (pm.response.code === 201) {",
+            "  const unit = pm.response.json();",
+            "  pm.environment.set('unitId', unit.id);",
+            "  pm.test('code is lower case, to_base is a decimal string', () => {",
+            "    pm.expect(unit.code).to.eql('postman_kg');",
+            "    pm.expect(unit.to_base).to.eql('1000.000000');",
+            "    pm.expect(unit.item_count).to.eql(0);",
+            "  });",
+            "} else {",
+            "  pm.sendRequest({",
+            "    url: pm.environment.get('baseUrl') + '/api/v1/units',",
+            "    header: { Authorization: 'Bearer ' + pm.environment.get('accessToken') },",
+            "  }, (err, res) => {",
+            "    const unit = res.json().units.find(u => u.code === 'postman_kg');",
+            "    pm.test('existing postman_kg found', () => pm.expect(unit).to.be.an('object'));",
+            "    if (unit) pm.environment.set('unitId', unit.id);",
+            "  });",
+            "}"
+          ] } }]
+        },
+        {
+          "name": "Create unit - too many decimals",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"code\": \"postman_bad\",\n  \"name\": \"Postman Bad\",\n  \"dimension\": \"mass\",\n  \"to_base\": \"0.0000001\"\n}", "options": { "raw": { "language": "json" } } },
+            "url": { "raw": "{{baseUrl}}/api/v1/units", "host": ["{{baseUrl}}"], "path": ["api", "v1", "units"] },
+            "description": "Expect 400: `to_base` has 7 decimal places; the column keeps 6, and the backend refuses instead of rounding."
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 400', () => pm.response.to.have.status(400));",
+            "pm.test('says why', () => pm.expect(pm.response.json().error).to.include('6 decimal places'));"
+          ] } }]
+        },
+        {
+          "name": "Get unit",
+          "request": {
+            "method": "GET",
+            "url": { "raw": "{{baseUrl}}/api/v1/units/{{unitId}}", "host": ["{{baseUrl}}"], "path": ["api", "v1", "units", "{{unitId}}"] },
+            "description": "One unit. Needs `units.read`.\n\n- **200**: the unit.\n- **404**: no such unit."
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 200', () => pm.response.to.have.status(200));",
+            "pm.test('is postman_kg', () => pm.expect(pm.response.json().code).to.eql('postman_kg'));"
+          ] } }]
+        },
+        {
+          "name": "Update unit",
+          "request": {
+            "method": "PUT",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"code\": \"postman_kg\",\n  \"name\": \"Postman Kilogram (test)\",\n  \"dimension\": \"mass\",\n  \"to_base\": \"1000\",\n  \"is_active\": true\n}", "options": { "raw": { "language": "json" } } },
+            "url": { "raw": "{{baseUrl}}/api/v1/units/{{unitId}}", "host": ["{{baseUrl}}"], "path": ["api", "v1", "units", "{{unitId}}"] },
+            "description": "Replaces the code, name, dimension, `to_base` and `is_active` (all required). Needs `units.update`. Once items use the unit, `dimension` and `to_base` can't change (see Update unit - change conversion in use); the code, name and active flag can. Inactive units can't be chosen for new items.\n\n- **200**: the unit.\n- **400**: a field is missing or invalid.\n- **404**: no such unit.\n- **409**: the code is taken, or the conversion of a used unit would change."
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 200', () => pm.response.to.have.status(200));",
+            "pm.test('saved', () => pm.expect(pm.response.json().name).to.eql('Postman Kilogram (test)'));"
+          ] } }]
+        },
+        {
+          "name": "List item categories",
+          "request": {
+            "method": "GET",
+            "url": { "raw": "{{baseUrl}}/api/v1/item-categories", "host": ["{{baseUrl}}"], "path": ["api", "v1", "item-categories"] },
+            "description": "Every item category, active and inactive, by name: `id`, `name`, `is_active`, `item_count`. Needs `item_categories.read`.\n\n- **200** `{\"item_categories\": [...]}`"
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 200', () => pm.response.to.have.status(200));",
+            "pm.test('has item_categories', () => pm.expect(pm.response.json().item_categories).to.be.an('array'));"
+          ] } }]
+        },
+        {
+          "name": "Create item category",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"code\": \"postman\",\n  \"name\": \"Postman Category\"\n}", "options": { "raw": { "language": "json" } } },
+            "url": { "raw": "{{baseUrl}}/api/v1/item-categories", "host": ["{{baseUrl}}"], "path": ["api", "v1", "item-categories"] },
+            "description": "Adds an active category. Needs `item_categories.create`. `code`: 2 to 20 letters, digits, `-` or `_`, unique, stored in upper case (`postman` becomes `POSTMAN`). `name`: up to 100 characters, unique.\n\n- **201**: the category.\n- **400**: invalid name.\n- **409**: the code or the name already exists.\n\nThe test script saves the id in `categoryId`; on a later run (409) it finds the existing category instead."
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 201, or 409 if an earlier run created it', () => pm.expect(pm.response.code).to.be.oneOf([201, 409]));",
+            "if (pm.response.code === 201) {",
+            "  pm.environment.set('categoryId', pm.response.json().id);",
+            "  pm.test('code is upper case', () => pm.expect(pm.response.json().code).to.eql('POSTMAN'));",
+            "} else {",
+            "  pm.sendRequest({",
+            "    url: pm.environment.get('baseUrl') + '/api/v1/item-categories',",
+            "    header: { Authorization: 'Bearer ' + pm.environment.get('accessToken') },",
+            "  }, (err, res) => {",
+            "    const c = res.json().item_categories.find(c => c.name === 'Postman Category');",
+            "    pm.test('existing Postman Category found', () => pm.expect(c).to.be.an('object'));",
+            "    if (c) pm.environment.set('categoryId', c.id);",
+            "  });",
+            "}"
+          ] } }]
+        },
+        {
+          "name": "Update item category",
+          "request": {
+            "method": "PUT",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"code\": \"POSTMAN\",\n  \"name\": \"Postman Category\",\n  \"is_active\": true\n}", "options": { "raw": { "language": "json" } } },
+            "url": { "raw": "{{baseUrl}}/api/v1/item-categories/{{categoryId}}", "host": ["{{baseUrl}}"], "path": ["api", "v1", "item-categories", "{{categoryId}}"] },
+            "description": "Replaces the code, name and `is_active` (all required). Needs `item_categories.update`. Inactive categories can't be chosen for new items; items that have one keep it.\n\n- **200**: the category.\n- **400**: a field is missing or invalid.\n- **404**: no such category.\n- **409**: the code or the name is used by another category."
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 200', () => pm.response.to.have.status(200));",
+            "pm.test('active', () => pm.expect(pm.response.json().is_active).to.be.true);"
+          ] } }]
+        },
+        {
+          "name": "Item options",
+          "request": {
+            "method": "GET",
+            "url": { "raw": "{{baseUrl}}/api/v1/items/options", "host": ["{{baseUrl}}"], "path": ["api", "v1", "items", "options"] },
+            "description": "Every unit, category and supplier with `is_active`, for the item pages. Needs only `items.read`, so item editors don't also need `units.read` and `item_categories.read`.\n\n- **200** `{\"units\": [{id, code, name, dimension, is_active}], \"categories\": [{id, code, name, is_active}], \"suppliers\": [{id, name, is_active}]}`"
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 200', () => pm.response.to.have.status(200));",
+            "pm.test('lists postman_kg and Postman Category', () => {",
+            "  const o = pm.response.json();",
+            "  pm.expect(o.units.map(u => u.code)).to.include('postman_kg');",
+            "  pm.expect(o.categories.map(c => c.name)).to.include('Postman Category');",
+            "  pm.expect(o.suppliers).to.be.an('array');",
+            "});"
+          ] } }]
+        },
+        {
+          "name": "Create item",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"sku\": \"postman-item\",\n  \"name\": \"Postman Item\",\n  \"item_type\": \"finished_good\",\n  \"category_id\": {{categoryId}},\n  \"base_unit_id\": {{unitId}},\n  \"is_sellable\": true,\n  \"selling_price\": \"12500\",\n  \"shelf_life_days\": 3\n}", "options": { "raw": { "language": "json" } } },
+            "url": { "raw": "{{baseUrl}}/api/v1/items", "host": ["{{baseUrl}}"], "path": ["api", "v1", "items"] },
+            "description": "Adds an active item. Needs `items.create`. `sku`: 2 to 40 letters, digits, `.`, `-` or `_`, stored in upper case. `item_type`: `raw_material`, `semi_finished`, `finished_good` or `packaging`. `base_unit_id` (required) and `category_id` (optional, `null` for none) must be active. `selling_price` is required when `is_sellable`. Optional: `shelf_life_days` (1 to 3650), `reorder_level` (in the base unit), `tax_rate_code` (must exist in `sales.tax_rates`).\n\n- **201**: the item, with `in_use`.\n- **400**: invalid field, or an unknown or inactive unit or category.\n- **409**: the SKU already exists.\n\nThe test script saves the id in `itemId`; on a later run (409, e.g. after a stopped run) it finds the existing item instead."
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 201, or 409 if a stopped run left it', () => pm.expect(pm.response.code).to.be.oneOf([201, 409]));",
+            "if (pm.response.code === 201) {",
+            "  const item = pm.response.json();",
+            "  pm.environment.set('itemId', item.id);",
+            "  pm.test('sku upper case, price a decimal string, not in use', () => {",
+            "    pm.expect(item.sku).to.eql('POSTMAN-ITEM');",
+            "    pm.expect(item.selling_price).to.eql('12500.00');",
+            "    pm.expect(item.base_unit_code).to.eql('postman_kg');",
+            "    pm.expect(item.category_name).to.eql('Postman Category');",
+            "    pm.expect(item.in_use).to.be.false;",
+            "  });",
+            "} else {",
+            "  pm.sendRequest({",
+            "    url: pm.environment.get('baseUrl') + '/api/v1/items',",
+            "    header: { Authorization: 'Bearer ' + pm.environment.get('accessToken') },",
+            "  }, (err, res) => {",
+            "    const item = res.json().items.find(i => i.sku === 'POSTMAN-ITEM');",
+            "    pm.test('existing POSTMAN-ITEM found', () => pm.expect(item).to.be.an('object'));",
+            "    if (item) pm.environment.set('itemId', item.id);",
+            "  });",
+            "}"
+          ] } }]
+        },
+        {
+          "name": "Create item - sellable without price",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"sku\": \"postman-noprice\",\n  \"name\": \"Postman No Price\",\n  \"item_type\": \"finished_good\",\n  \"base_unit_id\": {{unitId}},\n  \"is_sellable\": true\n}", "options": { "raw": { "language": "json" } } },
+            "url": { "raw": "{{baseUrl}}/api/v1/items", "host": ["{{baseUrl}}"], "path": ["api", "v1", "items"] },
+            "description": "Expect 400: a sellable item needs a `selling_price`. Nothing is created."
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 400', () => pm.response.to.have.status(400));",
+            "pm.test('says why', () => pm.expect(pm.response.json().error).to.include('selling_price is required'));"
+          ] } }]
+        },
+        {
+          "name": "Get item",
+          "request": {
+            "method": "GET",
+            "url": { "raw": "{{baseUrl}}/api/v1/items/{{itemId}}", "host": ["{{baseUrl}}"], "path": ["api", "v1", "items", "{{itemId}}"] },
+            "description": "One item with `in_use`: true once stock movements, recipes or sale lines refer to it (then its base unit can't change and it can't be deleted). Needs `items.read`.\n\n- **200**: the item.\n- **404**: no such item."
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 200', () => pm.response.to.have.status(200));",
+            "pm.test('is POSTMAN-ITEM, not in use', () => {",
+            "  pm.expect(pm.response.json().sku).to.eql('POSTMAN-ITEM');",
+            "  pm.expect(pm.response.json().in_use).to.be.false;",
+            "});"
+          ] } }]
+        },
+        {
+          "name": "Update item",
+          "request": {
+            "method": "PUT",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"sku\": \"POSTMAN-ITEM\",\n  \"name\": \"Postman Item (test)\",\n  \"item_type\": \"finished_good\",\n  \"category_id\": {{categoryId}},\n  \"base_unit_id\": {{unitId}},\n  \"is_sellable\": false,\n  \"selling_price\": null,\n  \"reorder_level\": 2.5,\n  \"is_active\": true\n}", "options": { "raw": { "language": "json" } } },
+            "url": { "raw": "{{baseUrl}}/api/v1/items/{{itemId}}", "host": ["{{baseUrl}}"], "path": ["api", "v1", "items", "{{itemId}}"] },
+            "description": "Replaces every field; a missing optional field clears it (here `shelf_life_days`). Needs `items.update`. `is_active` is required. A unit or category the item already has may be inactive; a newly chosen one must be active.\n\n- **200**: the item.\n- **400**: a field is missing or invalid.\n- **404**: no such item.\n- **409**: the SKU is taken, or the base unit of an item in use would change."
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 200', () => pm.response.to.have.status(200));",
+            "pm.test('saved', () => {",
+            "  const i = pm.response.json();",
+            "  pm.expect(i.name).to.eql('Postman Item (test)');",
+            "  pm.expect(i.is_sellable).to.be.false;",
+            "  pm.expect(i.selling_price).to.be.null;",
+            "  pm.expect(i.shelf_life_days).to.be.null;",
+            "  pm.expect(i.reorder_level).to.eql('2.5000');",
+            "});"
+          ] } }]
+        },
+        {
+          "name": "Create supplier - to link",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"code\": \"POSTMAN-LINK\",\n  \"name\": \"Postman Link Supplier\",\n  \"contact_name\": \"Budi\"\n}", "options": { "raw": { "language": "json" } } },
+            "url": { "raw": "{{baseUrl}}/api/v1/suppliers", "host": ["{{baseUrl}}"], "path": ["api", "v1", "suppliers"] },
+            "description": "Creates a supplier to link to `POSTMAN-ITEM`. The test script saves its id in `linkSupplierId`; Delete supplier - after item deleted removes it at the end."
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 201, or 409 if a stopped run left it', () => pm.expect(pm.response.code).to.be.oneOf([201, 409]));",
+            "if (pm.response.code === 201) {",
+            "  pm.environment.set('linkSupplierId', pm.response.json().id);",
+            "} else {",
+            "  pm.sendRequest({",
+            "    url: pm.environment.get('baseUrl') + '/api/v1/suppliers',",
+            "    header: { Authorization: 'Bearer ' + pm.environment.get('accessToken') },",
+            "  }, (err, res) => {",
+            "    const left = res.json().suppliers.find(x => x.code === 'POSTMAN-LINK');",
+            "    if (left) pm.environment.set('linkSupplierId', left.id);",
+            "  });",
+            "}"
+          ] } }]
+        },
+        {
+          "name": "Add item supplier",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"supplier_id\": {{linkSupplierId}},\n  \"supplier_sku\": \"PLS-01\",\n  \"is_preferred\": true,\n  \"note\": \"Postman link\"\n}", "options": { "raw": { "language": "json" } } },
+            "url": { "raw": "{{baseUrl}}/api/v1/items/{{itemId}}/suppliers", "host": ["{{baseUrl}}"], "path": ["api", "v1", "items", "{{itemId}}", "suppliers"] },
+            "description": "Links a supplier to the item: the bakery can buy the item from it. Needs `items.update`. `supplier_id` and `is_preferred` are required; `supplier_sku` (Supplier's item code: the supplier's own number for the item, e.g. from their price list; up to 50) and `note` (up to 500) are optional. `is_preferred: true` makes it the item's main supplier and unmarks the previous one.\n\n- **201** `{\"suppliers\": [...]}`: the item's whole supplier list, main supplier first.\n- **400**: unknown or inactive supplier, or an invalid field.\n- **404**: no such item.\n- **409**: the supplier is already linked to the item.\n\nThe test script saves the link id in `supplierLinkId`."
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 201', () => pm.response.to.have.status(201));",
+            "const list = pm.response.json().suppliers;",
+            "const link = list.find(l => l.supplier_id === Number(pm.environment.get('linkSupplierId')));",
+            "pm.test('linked as main supplier', () => {",
+            "  pm.expect(link).to.be.an('object');",
+            "  pm.expect(link.is_preferred).to.be.true;",
+            "  pm.expect(link.supplier_sku).to.eql('PLS-01');",
+            "  pm.expect(link.supplier_code).to.eql('POSTMAN-LINK');",
+            "});",
+            "if (link) pm.environment.set('supplierLinkId', link.id);"
+          ] } }]
+        },
+        {
+          "name": "Add item supplier - twice",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"supplier_id\": {{linkSupplierId}},\n  \"is_preferred\": false\n}", "options": { "raw": { "language": "json" } } },
+            "url": { "raw": "{{baseUrl}}/api/v1/items/{{itemId}}/suppliers", "host": ["{{baseUrl}}"], "path": ["api", "v1", "items", "{{itemId}}", "suppliers"] },
+            "description": "Expect 409: a supplier is linked to an item at most once. To change the link, use Update item supplier."
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 409', () => pm.response.to.have.status(409));"
+          ] } }]
+        },
+        {
+          "name": "List item suppliers",
+          "request": {
+            "method": "GET",
+            "url": { "raw": "{{baseUrl}}/api/v1/items/{{itemId}}/suppliers", "host": ["{{baseUrl}}"], "path": ["api", "v1", "items", "{{itemId}}", "suppliers"] },
+            "description": "Where the item can be bought from, main supplier first: `id`, `supplier_id`, `supplier_name`, `supplier_is_active`, `supplier_sku`, `is_preferred`, `note`, `created_at`. Needs `items.read`.\n\n- **200** `{\"suppliers\": [...]}`\n- **404**: no such item."
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 200', () => pm.response.to.have.status(200));",
+            "pm.test('one main supplier', () => {",
+            "  const list = pm.response.json().suppliers;",
+            "  pm.expect(list).to.have.lengthOf(1);",
+            "  pm.expect(list[0].supplier_name).to.eql('Postman Link Supplier');",
+            "});"
+          ] } }]
+        },
+        {
+          "name": "List supplier items",
+          "request": {
+            "method": "GET",
+            "url": { "raw": "{{baseUrl}}/api/v1/suppliers/{{linkSupplierId}}/items", "host": ["{{baseUrl}}"], "path": ["api", "v1", "suppliers", "{{linkSupplierId}}", "items"] },
+            "description": "The items a supplier is linked to, by name: `link_id`, `item_id`, `sku`, `name`, `item_is_active`, `supplier_sku`, `is_preferred`. Needs `suppliers.read`.\n\n- **200** `{\"items\": [...]}`\n- **404**: no such supplier."
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 200', () => pm.response.to.have.status(200));",
+            "pm.test('lists POSTMAN-ITEM', () => pm.expect(pm.response.json().items.map(i => i.sku)).to.eql(['POSTMAN-ITEM']));"
+          ] } }]
+        },
+        {
+          "name": "Update item supplier",
+          "request": {
+            "method": "PUT",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"supplier_sku\": \"PLS-02\",\n  \"is_preferred\": true\n}", "options": { "raw": { "language": "json" } } },
+            "url": { "raw": "{{baseUrl}}/api/v1/items/{{itemId}}/suppliers/{{supplierLinkId}}", "host": ["{{baseUrl}}"], "path": ["api", "v1", "items", "{{itemId}}", "suppliers", "{{supplierLinkId}}"] },
+            "description": "Changes a link's `supplier_sku`, `is_preferred` (required) and `note`; a missing `supplier_sku` or `note` clears it (here the note). The supplier itself can't change: remove the link and add another. Needs `items.update`.\n\n- **200** `{\"suppliers\": [...]}`\n- **404**: no such link on this item."
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 200', () => pm.response.to.have.status(200));",
+            "pm.test('saved', () => {",
+            "  const link = pm.response.json().suppliers[0];",
+            "  pm.expect(link.supplier_sku).to.eql('PLS-02');",
+            "  pm.expect(link.note).to.eql('');",
+            "});"
+          ] } }]
+        },
+        {
+          "name": "Remove item supplier",
+          "request": {
+            "method": "DELETE",
+            "url": { "raw": "{{baseUrl}}/api/v1/items/{{itemId}}/suppliers/{{supplierLinkId}}", "host": ["{{baseUrl}}"], "path": ["api", "v1", "items", "{{itemId}}", "suppliers", "{{supplierLinkId}}"] },
+            "description": "Removes a supplier from the item. Needs `items.update` (the links are part of the item).\n\n- **204**\n- **404**: no such link on this item."
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 204', () => pm.response.to.have.status(204));"
+          ] } }]
+        },
+        {
+          "name": "Add item supplier - again",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"supplier_id\": {{linkSupplierId}},\n  \"is_preferred\": false\n}", "options": { "raw": { "language": "json" } } },
+            "url": { "raw": "{{baseUrl}}/api/v1/items/{{itemId}}/suppliers", "host": ["{{baseUrl}}"], "path": ["api", "v1", "items", "{{itemId}}", "suppliers"] },
+            "description": "Links the supplier again, so the next requests can check that a linked supplier can't be deleted and that Delete item removes the item's links."
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 201', () => pm.response.to.have.status(201));",
+            "pm.test('not the main supplier', () => pm.expect(pm.response.json().suppliers[0].is_preferred).to.be.false);"
+          ] } }]
+        },
+        {
+          "name": "Delete supplier - linked",
+          "request": {
+            "method": "DELETE",
+            "url": { "raw": "{{baseUrl}}/api/v1/suppliers/{{linkSupplierId}}", "host": ["{{baseUrl}}"], "path": ["api", "v1", "suppliers", "{{linkSupplierId}}"] },
+            "description": "Expect 409: the supplier is linked to an item. Remove it from the item or make it inactive instead."
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 409', () => pm.response.to.have.status(409));"
+          ] } }]
+        },
+        {
+          "name": "Update supplier - deactivate linked",
+          "request": {
+            "method": "PUT",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"code\": \"POSTMAN-LINK\",\n  \"name\": \"Postman Link Supplier\",\n  \"contact_name\": \"Budi\",\n  \"is_active\": false\n}", "options": { "raw": { "language": "json" } } },
+            "url": { "raw": "{{baseUrl}}/api/v1/suppliers/{{linkSupplierId}}", "host": ["{{baseUrl}}"], "path": ["api", "v1", "suppliers", "{{linkSupplierId}}"] },
+            "description": "Makes the linked supplier inactive. The item keeps the link (history), but the supplier can't be added to items any more."
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 200', () => pm.response.to.have.status(200));",
+            "pm.test('inactive', () => pm.expect(pm.response.json().is_active).to.be.false);"
+          ] } }]
+        },
+        {
+          "name": "Add item supplier - inactive supplier",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"supplier_id\": {{linkSupplierId}},\n  \"is_preferred\": false\n}", "options": { "raw": { "language": "json" } } },
+            "url": { "raw": "{{baseUrl}}/api/v1/items/{{itemId}}/suppliers", "host": ["{{baseUrl}}"], "path": ["api", "v1", "items", "{{itemId}}", "suppliers"] },
+            "description": "Expect 400: inactive suppliers can't be linked. Nothing is changed."
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 400', () => pm.response.to.have.status(400));",
+            "pm.test('says why', () => pm.expect(pm.response.json().error).to.include('inactive'));"
+          ] } }]
+        },
+        {
+          "name": "List item suppliers - keeps inactive",
+          "request": {
+            "method": "GET",
+            "url": { "raw": "{{baseUrl}}/api/v1/items/{{itemId}}/suppliers", "host": ["{{baseUrl}}"], "path": ["api", "v1", "items", "{{itemId}}", "suppliers"] },
+            "description": "The link to the now inactive supplier is still listed, marked with `supplier_is_active: false`."
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 200', () => pm.response.to.have.status(200));",
+            "pm.test('link kept, supplier marked inactive', () => {",
+            "  const list = pm.response.json().suppliers;",
+            "  pm.expect(list).to.have.lengthOf(1);",
+            "  pm.expect(list[0].supplier_is_active).to.be.false;",
+            "});"
+          ] } }]
+        },
+        {
+          "name": "Update unit - change conversion in use",
+          "request": {
+            "method": "PUT",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"code\": \"postman_kg\",\n  \"name\": \"Postman Kilogram (test)\",\n  \"dimension\": \"mass\",\n  \"to_base\": \"500\",\n  \"is_active\": true\n}", "options": { "raw": { "language": "json" } } },
+            "url": { "raw": "{{baseUrl}}/api/v1/units/{{unitId}}", "host": ["{{baseUrl}}"], "path": ["api", "v1", "units", "{{unitId}}"] },
+            "description": "Expect 409: `POSTMAN-ITEM` counts its stock in this unit, so `to_base` can't change. Nothing is changed."
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 409', () => pm.response.to.have.status(409));"
+          ] } }]
+        },
+        {
+          "name": "Delete unit - in use",
+          "request": {
+            "method": "DELETE",
+            "url": { "raw": "{{baseUrl}}/api/v1/units/{{unitId}}", "host": ["{{baseUrl}}"], "path": ["api", "v1", "units", "{{unitId}}"] },
+            "description": "Expect 409: an item uses the unit. Make it inactive instead."
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 409', () => pm.response.to.have.status(409));"
+          ] } }]
+        },
+        {
+          "name": "Delete item category - in use",
+          "request": {
+            "method": "DELETE",
+            "url": { "raw": "{{baseUrl}}/api/v1/item-categories/{{categoryId}}", "host": ["{{baseUrl}}"], "path": ["api", "v1", "item-categories", "{{categoryId}}"] },
+            "description": "Expect 409: an item is in the category. Make it inactive instead."
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 409', () => pm.response.to.have.status(409));"
+          ] } }]
+        },
+        {
+          "name": "Create unit - to deactivate",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"code\": \"postman_tmp\",\n  \"name\": \"Postman Temporary\",\n  \"dimension\": \"count\",\n  \"to_base\": \"1\"\n}", "options": { "raw": { "language": "json" } } },
+            "url": { "raw": "{{baseUrl}}/api/v1/units", "host": ["{{baseUrl}}"], "path": ["api", "v1", "units"] },
+            "description": "Creates a unit no item uses, to check that an inactive unit can't be given to a new item. The test script saves its id in `tmpUnitId` (or finds it, if a stopped run left it behind)."
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 201, or 409 if a stopped run left it', () => pm.expect(pm.response.code).to.be.oneOf([201, 409]));",
+            "if (pm.response.code === 201) {",
+            "  pm.environment.set('tmpUnitId', pm.response.json().id);",
+            "} else {",
+            "  pm.sendRequest({",
+            "    url: pm.environment.get('baseUrl') + '/api/v1/units',",
+            "    header: { Authorization: 'Bearer ' + pm.environment.get('accessToken') },",
+            "  }, (err, res) => {",
+            "    const unit = res.json().units.find(u => u.code === 'postman_tmp');",
+            "    if (unit) pm.environment.set('tmpUnitId', unit.id);",
+            "  });",
+            "}"
+          ] } }]
+        },
+        {
+          "name": "Update unit - deactivate",
+          "request": {
+            "method": "PUT",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"code\": \"postman_tmp\",\n  \"name\": \"Postman Temporary\",\n  \"dimension\": \"count\",\n  \"to_base\": \"1\",\n  \"is_active\": false\n}", "options": { "raw": { "language": "json" } } },
+            "url": { "raw": "{{baseUrl}}/api/v1/units/{{tmpUnitId}}", "host": ["{{baseUrl}}"], "path": ["api", "v1", "units", "{{tmpUnitId}}"] },
+            "description": "Makes `postman_tmp` inactive."
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 200', () => pm.response.to.have.status(200));",
+            "pm.test('inactive', () => pm.expect(pm.response.json().is_active).to.be.false);"
+          ] } }]
+        },
+        {
+          "name": "Create item - inactive unit",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"sku\": \"postman-inactive\",\n  \"name\": \"Postman Inactive Unit\",\n  \"item_type\": \"packaging\",\n  \"base_unit_id\": {{tmpUnitId}},\n  \"is_sellable\": false\n}", "options": { "raw": { "language": "json" } } },
+            "url": { "raw": "{{baseUrl}}/api/v1/items", "host": ["{{baseUrl}}"], "path": ["api", "v1", "items"] },
+            "description": "Expect 400: inactive units can't be used for new items. Nothing is created."
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 400', () => pm.response.to.have.status(400));",
+            "pm.test('says why', () => pm.expect(pm.response.json().error).to.include('inactive'));"
+          ] } }]
+        },
+        {
+          "name": "Delete unit",
+          "request": {
+            "method": "DELETE",
+            "url": { "raw": "{{baseUrl}}/api/v1/units/{{tmpUnitId}}", "host": ["{{baseUrl}}"], "path": ["api", "v1", "units", "{{tmpUnitId}}"] },
+            "description": "Deletes a unit no item uses. Needs `units.delete`.\n\n- **204**\n- **404**: no such unit.\n- **409**: items use it; make it inactive instead."
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 204', () => pm.response.to.have.status(204));"
+          ] } }]
+        },
+        {
+          "name": "Delete item",
+          "request": {
+            "method": "DELETE",
+            "url": { "raw": "{{baseUrl}}/api/v1/items/{{itemId}}", "host": ["{{baseUrl}}"], "path": ["api", "v1", "items", "{{itemId}}"] },
+            "description": "Deletes an item nothing refers to yet, together with its supplier links. Needs `items.delete`. `POSTMAN-ITEM` has no stock, recipes or sales, so it can go; the next run creates it again.\n\n- **204**\n- **404**: no such item.\n- **409**: recipes, stock movements or sale lines refer to it; make it inactive with Update item instead."
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 204', () => pm.response.to.have.status(204));"
+          ] } }]
+        },
+        {
+          "name": "Delete supplier - after item deleted",
+          "request": {
+            "method": "DELETE",
+            "url": { "raw": "{{baseUrl}}/api/v1/suppliers/{{linkSupplierId}}", "host": ["{{baseUrl}}"], "path": ["api", "v1", "suppliers", "{{linkSupplierId}}"] },
+            "description": "Deleting POSTMAN-ITEM removed its supplier links, so the supplier is no longer linked and can be deleted. Needs `suppliers.delete`.\n\n- **204**\n- **404**: no such supplier.\n- **409**: still linked to items."
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 204', () => pm.response.to.have.status(204));"
+          ] } }]
+        }
+      ]
+    },
+    {
       "name": "Admin",
       "description": "Roles, permissions and user access. Every request needs a `super_admin` token: log in with a user that `go run ./cmd/seed` created or promoted. If `accessToken` is empty (e.g. after Auth → Logout), the folder's pre-request script logs in once with `username` and `password` from the environment.\n\nThe requests run in order: they create the role `postman_test`, give it and an override to the logged-in user, then remove both again and delete the role. If a run stopped halfway, delete `postman_test` (and its users) before running again. Then they create the user `postman_user` (or reuse it on later runs: users can't be deleted) with the outlet and position from the Outlets and positions folder, change and end its jobs (dates in 2030, so every run gives the same result), edit it, set its password and leave it deactivated.\n\nChanges reach a user's token at their next Refresh (at most 15 minutes).",
       "event": [
