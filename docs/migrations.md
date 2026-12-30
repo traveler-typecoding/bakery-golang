@@ -351,7 +351,7 @@ Stock on hand is calculated by the backend, with `sum(qty_change)` grouped by ou
 |---|---|---|
 | id | bigint | PK, identity |
 | name | text | required |
-| phone | text | unique |
+| phone | text | unique; the API stores it without separators (`081234567890`), so the index catches the same number typed differently |
 | email | text | |
 | birth_date | date | |
 | loyalty_points | integer | required, default `0`, ≥ 0 |

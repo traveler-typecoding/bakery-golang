@@ -1271,6 +1271,185 @@
       ]
     },
     {
+      "name": "Customers",
+      "description": "Customers (`sales.customers`). Each request needs its own permission (`customers.*`); a `super_admin` passes every check. If `accessToken` is empty (e.g. after Auth → Logout), the folder's pre-request script logs in once with `username` and `password` from the environment.\n\nThe requests create the customer `Postman Customer` with phone `+62 899-0000-0001` (stored as `+6289900000001`), or reuse it if a stopped run left it, check the phone, birth date and limit rules, find it by phone, edit it, then delete it again.",
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "// Runs before every request in this folder. After Auth → Logout (e.g. in the",
+              "// Collection Runner) accessToken is empty, so log in once with username/password.",
+              "if (!pm.environment.get('accessToken')) {",
+              "  pm.sendRequest({",
+              "    url: pm.environment.get('baseUrl') + '/api/v1/auth/login',",
+              "    method: 'POST',",
+              "    header: { 'Content-Type': 'application/json' },",
+              "    body: {",
+              "      mode: 'raw',",
+              "      raw: JSON.stringify({",
+              "        username: pm.environment.get('username'),",
+              "        password: pm.environment.get('password'),",
+              "      }),",
+              "    },",
+              "  }, (err, res) => {",
+              "    if (!err && res.code === 200) {",
+              "      pm.environment.set('accessToken', res.json().access_token);",
+              "    }",
+              "  });",
+              "}"
+            ]
+          }
+        }
+      ],
+      "item": [
+        {
+          "name": "Create customer",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"name\": \"Postman Customer\",\n  \"phone\": \"+62 899-0000-0001\",\n  \"email\": \"customer@postman.example\",\n  \"birth_date\": \"1990-04-01\",\n  \"notes\": \"Likes rye bread\",\n  \"loyalty_points\": 500\n}", "options": { "raw": { "language": "json" } } },
+            "url": { "raw": "{{baseUrl}}/api/v1/customers", "host": ["{{baseUrl}}"], "path": ["api", "v1", "customers"] },
+            "description": "Adds a customer with 0 loyalty points (`loyalty_points` in the body is ignored). Needs `customers.create`. `name`: up to 100 characters. Optional: `phone` (spaces, `-`, `.`, `(` and `)` are removed; then 6 to 15 digits with an optional leading `+`; unique), `email` (a plain address), `birth_date` (`YYYY-MM-DD`, 1900-01-01 to today) and `notes` (up to 1000).\n\n- **201**: the customer.\n- **400**: invalid field.\n- **409**: another customer has the phone.\n\nThe test script saves the id in `customerId`; Delete customer removes it again."
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 201, or 409 if a stopped run left it', () => pm.expect(pm.response.code).to.be.oneOf([201, 409]));",
+            "if (pm.response.code === 409) {",
+            "  pm.sendRequest({",
+            "    url: pm.environment.get('baseUrl') + '/api/v1/customers?q=6289900000001',",
+            "    header: { Authorization: 'Bearer ' + pm.environment.get('accessToken') },",
+            "  }, (err, res) => {",
+            "    const left = res.json().customers.find(x => x.phone === '+6289900000001');",
+            "    if (left) pm.environment.set('customerId', left.id);",
+            "  });",
+            "  return;",
+            "}",
+            "const c = pm.response.json();",
+            "pm.environment.set('customerId', c.id);",
+            "pm.test('phone normalized, 0 points, fields saved', () => {",
+            "  pm.expect(c.phone).to.eql('+6289900000001');",
+            "  pm.expect(c.loyalty_points).to.eql(0);",
+            "  pm.expect(c.birth_date).to.eql('1990-04-01');",
+            "  pm.expect(c.notes).to.eql('Likes rye bread');",
+            "  pm.expect(c.request_id).to.be.a('string');",
+            "});"
+          ] } }]
+        },
+        {
+          "name": "Create customer - same phone",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"name\": \"Postman Twin\",\n  \"phone\": \"+62 (899) 0000.0001\"\n}", "options": { "raw": { "language": "json" } } },
+            "url": { "raw": "{{baseUrl}}/api/v1/customers", "host": ["{{baseUrl}}"], "path": ["api", "v1", "customers"] },
+            "description": "Expect 409: written differently, but the same number as Postman Customer once separators are removed. Nothing is created."
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 409', () => pm.response.to.have.status(409));",
+            "pm.test('names the phone', () => pm.expect(pm.response.json().error).to.include('+6289900000001'));"
+          ] } }]
+        },
+        {
+          "name": "Create customer - future birth date",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"name\": \"Postman Future\",\n  \"birth_date\": \"2999-01-01\"\n}", "options": { "raw": { "language": "json" } } },
+            "url": { "raw": "{{baseUrl}}/api/v1/customers", "host": ["{{baseUrl}}"], "path": ["api", "v1", "customers"] },
+            "description": "Expect 400: a birth date must be from 1900-01-01 to today. Nothing is created."
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 400', () => pm.response.to.have.status(400));",
+            "pm.test('names the field', () => pm.expect(pm.response.json().error).to.include('birth_date'));"
+          ] } }]
+        },
+        {
+          "name": "List customers - search by phone",
+          "request": {
+            "method": "GET",
+            "url": { "raw": "{{baseUrl}}/api/v1/customers?q=899%200000%200001&limit=10", "host": ["{{baseUrl}}"], "path": ["api", "v1", "customers"], "query": [{ "key": "q", "value": "899%200000%200001" }, { "key": "limit", "value": "10" }] },
+            "description": "Customers by name, at most `limit` (default 50, 1 to 200). `q` matches part of the name or email (any case), and, when it looks like a phone number, part of the phone by its digits. Needs `customers.read`.\n\n- **200** `{\"customers\": [...], \"has_more\": false}`; `has_more` is true when more customers match than were returned.\n- **400**: bad `limit` or `q` longer than 100 characters.\n- **403**: no `customers.read`."
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 200', () => pm.response.to.have.status(200));",
+            "pm.test('finds the customer by the digits of its phone', () => {",
+            "  const body = pm.response.json();",
+            "  pm.expect(body.has_more).to.be.a('boolean');",
+            "  pm.expect(body.request_id).to.be.a('string');",
+            "  pm.expect(body.customers.map(c => c.id)).to.include(Number(pm.environment.get('customerId')));",
+            "});"
+          ] } }]
+        },
+        {
+          "name": "List customers - limit too big",
+          "request": {
+            "method": "GET",
+            "url": { "raw": "{{baseUrl}}/api/v1/customers?limit=500", "host": ["{{baseUrl}}"], "path": ["api", "v1", "customers"], "query": [{ "key": "limit", "value": "500" }] },
+            "description": "Expect 400: `limit` is 1 to 200."
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 400', () => pm.response.to.have.status(400));",
+            "pm.test('names the limit', () => pm.expect(pm.response.json().error).to.include('limit'));"
+          ] } }]
+        },
+        {
+          "name": "Get customer",
+          "request": {
+            "method": "GET",
+            "url": { "raw": "{{baseUrl}}/api/v1/customers/{{customerId}}", "host": ["{{baseUrl}}"], "path": ["api", "v1", "customers", "{{customerId}}"] },
+            "description": "One customer. Needs `customers.read`.\n\n- **200**: the customer.\n- **404**: no such customer."
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 200', () => pm.response.to.have.status(200));",
+            "pm.test('is the customer', () => pm.expect(pm.response.json().phone).to.eql('+6289900000001'));"
+          ] } }]
+        },
+        {
+          "name": "Update customer",
+          "request": {
+            "method": "PUT",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"name\": \"Postman Customer (test)\",\n  \"phone\": \"+6289900000001\",\n  \"birth_date\": \"1990-04-01\",\n  \"notes\": \"Likes rye bread\"\n}", "options": { "raw": { "language": "json" } } },
+            "url": { "raw": "{{baseUrl}}/api/v1/customers/{{customerId}}", "host": ["{{baseUrl}}"], "path": ["api", "v1", "customers", "{{customerId}}"] },
+            "description": "Replaces every field. Needs `customers.update`. `name` is required; a missing or empty optional field (here `email`) clears it. Loyalty points can't be changed here.\n\n- **200**: the customer.\n- **400**: a field is missing or invalid.\n- **404**: no such customer.\n- **409**: another customer has the phone."
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 200', () => pm.response.to.have.status(200));",
+            "pm.test('saved', () => {",
+            "  const c = pm.response.json();",
+            "  pm.expect(c.name).to.eql('Postman Customer (test)');",
+            "  pm.expect(c.email).to.eql('');",
+            "  pm.expect(c.phone).to.eql('+6289900000001');",
+            "});"
+          ] } }]
+        },
+        {
+          "name": "Delete customer",
+          "request": {
+            "method": "DELETE",
+            "url": { "raw": "{{baseUrl}}/api/v1/customers/{{customerId}}", "host": ["{{baseUrl}}"], "path": ["api", "v1", "customers", "{{customerId}}"] },
+            "description": "Deletes a customer. Needs `customers.delete`.\n\n- **204**\n- **404**: no such customer.\n- **409**: a sale refers to the customer."
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 204', () => pm.response.to.have.status(204));"
+          ] } }]
+        },
+        {
+          "name": "Get customer - deleted",
+          "request": {
+            "method": "GET",
+            "url": { "raw": "{{baseUrl}}/api/v1/customers/{{customerId}}", "host": ["{{baseUrl}}"], "path": ["api", "v1", "customers", "{{customerId}}"] },
+            "description": "Expect 404: Delete customer removed it."
+          },
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('status is 404', () => pm.response.to.have.status(404));",
+            "pm.test('says not found', () => pm.expect(pm.response.json().error).to.include('customer not found'));"
+          ] } }]
+        }
+      ]
+    },
+    {
       "name": "Admin",
       "description": "Roles, permissions and user access. Every request needs a `super_admin` token: log in with a user that `go run ./cmd/seed` created or promoted. If `accessToken` is empty (e.g. after Auth → Logout), the folder's pre-request script logs in once with `username` and `password` from the environment.\n\nThe requests run in order: they create the role `postman_test`, give it and an override to the logged-in user, then remove both again and delete the role. If a run stopped halfway, delete `postman_test` (and its users) before running again. Then they create the user `postman_user` (or reuse it on later runs: users can't be deleted) with the outlet and position from the Outlets and positions folder, change and end its jobs (dates in 2030, so every run gives the same result), edit it, set its password and leave it deactivated.\n\nChanges reach a user's token at their next Refresh (at most 15 minutes).",
       "event": [

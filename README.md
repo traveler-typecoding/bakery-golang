@@ -20,6 +20,7 @@ migrations. Orchestrated by the `bakery-infra` repo.
 │   ├── access/               # super admin API: roles, permissions, user access
 │   ├── org/                  # outlets and positions API (outlets.* / positions.* permissions)
 │   ├── inventory/            # suppliers, units, item categories, items API (suppliers.* / units.* / item_categories.* / items.*)
+│   ├── sales/                # customers API (customers.*); sales, payments, refunds later
 │   └── auth/                 # login, refresh, logout, JWT middleware
 │       ├── handler.go        #   HTTP: read request, write JSON
 │       ├── service.go        #   rules: password check, sessions, tokens
@@ -260,6 +261,45 @@ A supplier link is `{id, supplier_id, supplier_code, supplier_name, supplier_is_
   category names are up to 100 characters; supplier phone 3 to 30 digits,
   spaces or `+ - ( ) .`; email a plain address; address up to 500.
 
+### Customers API
+
+Managed in `internal/sales` (table `sales.customers`). Every route needs a
+logged-in user with the matching permission (`customers.*`); `super_admin`
+passes every check.
+
+| Method | Path | Permission | Body | Result |
+|---|---|---|---|---|
+| GET | `/api/v1/customers?q=&limit=` | `customers.read` | | `200 {"customers": [customer], "has_more": false}` |
+| POST | `/api/v1/customers` | `customers.create` | `{"name": "Budi Santoso", "phone"?, "email"?, "birth_date"?, "notes"?}` | `201` customer; `409` phone used by another customer |
+| GET | `/api/v1/customers/:id` | `customers.read` | | `200` customer |
+| PUT | `/api/v1/customers/:id` | `customers.update` | the POST fields | `200` customer; `409` phone used by another customer |
+| DELETE | `/api/v1/customers/:id` | `customers.delete` | | `204`; `409` while a sale refers to it |
+
+A customer is `{id, name, phone, email, birth_date, loyalty_points, notes, created_at, updated_at}`;
+optional fields are `""` when not set.
+
+- **List:** sorted by name, at most `limit` rows (default 50, 1 to 200).
+  `has_more: true` means more customers match; narrow the search. `q` (up to
+  100 characters) matches part of the name or email, any case. When `q`
+  looks like a phone number (digits, an optional leading `+`, spaces,
+  `-`, `.`, brackets), it also matches part of the phone by its digits
+  (`0812 34` finds `081234567890`); `Budi 2` doesn't match phones.
+  The list is paged on the server because customers keep growing, unlike
+  outlets or units.
+- **Phone** is optional and unique (one customer per number, so a cashier
+  can look a customer up by it). Spaces, `-`, `.`, `(` and `)` are removed
+  before saving, so `0812-3456-7890` is stored as `081234567890`; the result
+  must be 6 to 15 digits with an optional leading `+`. No country code is
+  added: `0812…` and `+62812…` are different numbers to the API.
+- **Email** is a plain address, optional, not unique. **Birth date** is
+  `YYYY-MM-DD`, from 1900-01-01 to today. **Notes** up to 1000 characters,
+  **name** up to 100 (required).
+- **Loyalty points** are read-only here: new customers start at 0, and a
+  `loyalty_points` field in the body is ignored. Sales will change them.
+- `PUT` replaces every field: a missing optional field clears it.
+- Customers have no active flag. `DELETE` works only while no sale refers to
+  the customer (no `ON DELETE CASCADE`); walk-in sales have no customer.
+
 Try it (backend on port 8080, `-c`/`-b` keep the cookie between calls):
 
 ```cmd
@@ -278,7 +318,7 @@ Import both files from [`postman/`](postman/):
 
 - `bakery-api.postman_collection.json`: Health, Auth (Login, Me, Refresh),
   Logout), negative cases, Outlets and positions, Inventory (suppliers, units,
-  item categories, items), and Admin (roles, permissions, user access; needs a
+  item categories, items), Customers, and Admin (roles, permissions, user access; needs a
   `super_admin` login and logs in again by itself after Logout), with test
   scripts. Login and Refresh save the access token in `accessToken`; the other
   requests send it as a Bearer token.
@@ -286,7 +326,8 @@ Import both files from [`postman/`](postman/):
   or `http://localhost:4200` to go through nginx), `username` (`owner`),
   `password`, `accessToken`, `roleId`/`userId`/`newUserId`/`jobId` (set by the Admin requests) and
   `outletId`/`positionId`/`tmpOutletId`/`tmpPositionId` (set by Outlets and positions) and
-  `supplierId`/`linkSupplierId`/`unitId`/`tmpUnitId`/`categoryId`/`itemId`/`supplierLinkId` (set by Inventory).
+  `supplierId`/`linkSupplierId`/`unitId`/`tmpUnitId`/`categoryId`/`itemId`/`supplierLinkId` (set by Inventory) and
+  `customerId` (set by Customers).
 
 Select the **Bakery Local** environment and set the *current value* of
 `password` (current values stay on your machine; don't put a real password in

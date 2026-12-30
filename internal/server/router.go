@@ -17,6 +17,7 @@ import (
 	"bakery-golang/internal/inventory"
 	"bakery-golang/internal/org"
 	"bakery-golang/internal/requestid"
+	"bakery-golang/internal/sales"
 )
 
 // Deps are the services the routes need. main.go builds them.
@@ -28,6 +29,7 @@ type Deps struct {
 	Access    *access.Service
 	Org       *org.Service
 	Inventory *inventory.Service
+	Sales     *sales.Service
 }
 
 // NewRouter returns the HTTP handler for the whole API.
@@ -44,6 +46,7 @@ type Deps struct {
 //	     /api/v1/units/...       units of measure (units.* permissions)
 //	     /api/v1/item-categories/... item categories (item_categories.* permissions)
 //	     /api/v1/items/...       items (items.* permissions)
+//	     /api/v1/customers/...   customers (customers.* permissions)
 func NewRouter(d Deps) (*gin.Engine, error) {
 	r := gin.New()
 	// requestid first so the access log and recovery can use the ID. Recovery
@@ -74,6 +77,7 @@ func NewRouter(d Deps) (*gin.Engine, error) {
 	// Business data: one permission check per route (super_admin always passes).
 	org.NewHandler(d.Org).RegisterRoutes(api.Group("", requireAuth))
 	inventory.NewHandler(d.Inventory).RegisterRoutes(api.Group("", requireAuth))
+	sales.NewHandler(d.Sales).RegisterRoutes(api.Group("", requireAuth))
 
 	return r, nil
 }

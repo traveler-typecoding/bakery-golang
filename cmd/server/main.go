@@ -19,6 +19,7 @@ import (
 	"bakery-golang/internal/inventory"
 	"bakery-golang/internal/org"
 	"bakery-golang/internal/requestid"
+	"bakery-golang/internal/sales"
 	"bakery-golang/internal/server"
 )
 
@@ -64,6 +65,7 @@ func run() error {
 		Access:    accessService,
 		Org:       org.NewService(org.NewRepository(db)),
 		Inventory: inventory.NewService(inventory.NewRepository(db)),
+		Sales:     sales.NewService(sales.NewRepository(db)),
 	})
 	if err != nil {
 		return err
